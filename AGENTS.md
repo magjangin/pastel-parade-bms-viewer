@@ -1,0 +1,13 @@
+# pastel-parade-bms-viewer (`AGENTS.md`)
+
+**Pastel☆Parade (Steam App ID `2685840`)** 전용 독립 BMS 뷰어 & 추출기(`.NET 10.0` + `Avalonia 12.2.1` + `AssetsTools.NET 3.0.2`).
+
+- **대상 경로:** `H:\steam\steamapps\common\PastelParade`
+- **에셋 스캔:** `PastelParade_Data\sharedassets*.assets`, `resources.assets`, `StreamingAssets\aa\StandaloneWindows64\*.bundle`에서 Unity 6 TypeTree 미포함 `TextAsset` 직접 바이너리 리더로 **51개** 공식 `MornBeatScore`(`Score_1-1` 등, `0` 빈 틱 + `[1f]` 동시 틱) 채보를 스캔한다.
+- **BMS 규격:** `#BMSEDITER_PROFILE pastel_parade` (채널 `11` 기본/좌측, `14` 보조/우측, `18` 연출/종료 마커, 원본 컨버터 문자를 `#WAVxx action_<ch>.wav`로 보존).
+
+```powershell
+dotnet build "H:\source\repos\pastel-parade-bms-viewer\PastelParadeBmsViewer.csproj" -c Release
+dotnet run --project "H:\source\repos\pastel-parade-bms-viewer\PastelParadeBmsViewer.csproj" -c Release
+dotnet "H:\source\repos\pastel-parade-bms-viewer\bin\Release\net10.0\PastelParadeBmsViewer.dll" --verify "H:\steam\steamapps\common\PastelParade"
+```

@@ -1,0 +1,128 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using PastelParadeBmsViewer.Models;
+
+namespace PastelParadeBmsViewer.Parsers;
+
+/// <summary>
+/// Pastel☆Parade MornBeatScore 마디 텍스트 파서.
+/// 한 줄 = 1마디 (주석 // 제외, [ab]는 동일 틱 동시 이벤트, '-' / '.' / '_' / ' ' 는 빈 틱).
+/// </summary>
+public static partial class MornBeatScoreParser
+{
+    [GeneratedRegex(@"bpm\s*[:=]?\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase)]
+    private static partial Regex BpmRegex();
+
+    public static bool LooksLikeMornBeatScore(string name, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length < 16) return false;
+        // JSON/XML/shader/CSV 등 명백한 비채보 제외
+        string trimmed = text.TrimStart();
+        if (trimmed.StartsWith('{') || trimmed.StartsWith('<') || trimmed.StartsWith("Shader ", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        int scoreLines = 0;
+        int totalLines = 0;
+        int zeroCount = 0;
+        foreach (var rawLine in text.Split('\n'))
+        {
+            string line = StripComment(rawLine).Trim();
+            if (line.Length == 0) continue;
+            totalLines++;
+            if (line.Length >= 4 && line.Length <= 80 &&
+                line.All(c => char.IsLetterOrDigit(c) || c is '-' or '[' or ']' or '_' or '.' or ' ' or ',' or '/'))
+            {
+                int z = line.Count(c => c is '0' or '-');
+                if (z >= 2)
+                {
+                    scoreLines++;
+                    zeroCount += z;
+                }
+            }
+        }
+        return scoreLines >= 4 && scoreLines * 2 >= totalLines && zeroCount >= 16;
+    }
+
+    public static ParsedChart Parse(string id, string name, string rawText, double defaultBpm = 120.0)
+    {
+        double bpm = defaultBpm;
+        var bpmMatch = BpmRegex().Match(rawText);
+        if (bpmMatch.Success &&
+            double.TryParse(bpmMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedBpm) &&
+            parsedBpm >= 30 && parsedBpm <= 400)
+        {
+            bpm = parsedBpm;
+        }
+
+        var notes = new List<ParsedNote>();
+        int measure = 0;
+
+        foreach (var rawLine in rawText.Split('\n'))
+        {
+            string line = StripComment(rawLine).Trim();
+            if (line.Length == 0) continue;
+
+            // 콤마/파이프가 마디 구분자로 쓰인 경우 분리
+            var tokens = TokenizeMeasure(line);
+            if (tokens.Count == 0) continue;
+
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                string tok = tokens[i];
+                double frac = (double)i / tokens.Count;
+                foreach (char ch in tok)
+                {
+                    if (ch is '0' or '-' or '.' or '_' or ' ' or ',' or '/')
+                        continue;
+                    string chCode = MapCharToChannel(ch);
+                    notes.Add(new ParsedNote(measure, frac, measure + frac, ch, chCode));
+                }
+            }
+            measure++;
+        }
+
+        return new ParsedChart(id, name, bpm, measure, notes, rawText);
+    }
+
+    private static string StripComment(string line)
+    {
+        int idx = line.IndexOf("//", StringComparison.Ordinal);
+        return idx >= 0 ? line[..idx] : line;
+    }
+
+    private static List<string> TokenizeMeasure(string line)
+    {
+        var result = new List<string>();
+        int i = 0;
+        while (i < line.Length)
+        {
+            char c = line[i];
+            if (c == ' ' || c == '\t' || c == '|' || c == ',')
+            {
+                i++;
+                continue;
+            }
+            if (c == '[')
+            {
+                int end = line.IndexOf(']', i + 1);
+                if (end > i)
+                {
+                    result.Add(line[(i + 1)..end]);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            result.Add(c.ToString());
+            i++;
+        }
+        return result;
+    }
+
+    private static string MapCharToChannel(char ch) => ch switch
+    {
+        '1' or '2' or '3' or '4' or 'v' => "11", // 기본/좌측 액션
+        '5' or '6' or '7' or '8' or '9' => "14", // 보조/우측 액션
+        'i' or 'e' or 'b' or 'f' => "18",        // 연출/종료 이벤트
+        _ => "12"
+    };
+}
