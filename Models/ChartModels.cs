@@ -5,7 +5,10 @@ public sealed record StageChartEntry(
     string Name,
     string SourceFile,
     double Bpm,
-    string RawScoreText
+    string RawScoreText,
+    string? CoverAssetFile = null,
+    long? CoverPathId = null,
+    string? CoverName = null
 );
 
 public sealed record ParsedNote(

@@ -1,6 +1,10 @@
+using System.Runtime.InteropServices;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using PastelParadeBmsViewer.Models;
 using PastelParadeBmsViewer.Parsers;
@@ -13,6 +17,7 @@ public partial class MainWindow : Window
     private List<StageChartEntry> _allCharts = [];
     private List<StageChartEntry> _filteredCharts = [];
     private StageChartEntry? _currentEntry;
+    private WriteableBitmap? _currentCoverBitmap;
     private string _currentBms = string.Empty;
 
     public MainWindow()
@@ -30,11 +35,15 @@ public partial class MainWindow : Window
         StatusText.Text = "스캔 중...";
         ChartList.ItemsSource = null;
         _currentEntry = null;
+        _currentCoverBitmap = null;
         _currentBms = string.Empty;
+        CoverImage.Source = null;
+        NoCoverText.IsVisible = true;
         ChartTitleText.Text = "채보를 선택하세요";
         ExportBmsBtn.IsEnabled = false;
         CopyBmsBtn.IsEnabled = false;
         ExportRawBtn.IsEnabled = false;
+        ExportPkgBtn.IsEnabled = false;
 
         try
         {
@@ -69,22 +78,48 @@ public partial class MainWindow : Window
 
         var entry = _filteredCharts[idx];
         _currentEntry = entry;
+        _currentCoverBitmap = null;
+        CoverImage.Source = null;
+        NoCoverText.IsVisible = true;
         ChartTitleText.Text = entry.Name;
-        StatusText.Text = $"{entry.Name} 변환 중...";
+        StatusText.Text = $"{entry.Name} 로드 중...";
 
         try
         {
-            var parsed = await Task.Run(() => MornBeatScoreParser.Parse(entry.Id, entry.Name, entry.RawScoreText, entry.Bpm));
-            string bms = await Task.Run(() => BmsExporter.ToBms(parsed));
+            var coverTask = Task.Run(() => PastelParadeScanner.LoadCoverBgra(entry));
+            var parseTask = Task.Run(() =>
+            {
+                var parsed = MornBeatScoreParser.Parse(entry.Id, entry.Name, entry.RawScoreText, entry.Bpm);
+                string bms = BmsExporter.ToBms(parsed);
+                return (parsed, bms);
+            });
+            await Task.WhenAll(coverTask, parseTask);
+
+            if (coverTask.Result is { } c)
+            {
+                var wb = new WriteableBitmap(
+                    new PixelSize(c.Width, c.Height),
+                    new Vector(96, 96),
+                    PixelFormat.Bgra8888,
+                    AlphaFormat.Unpremul);
+                using (var fb = wb.Lock())
+                    Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, fb.RowBytes * c.Height));
+                _currentCoverBitmap = wb;
+                CoverImage.Source = wb;
+                NoCoverText.IsVisible = false;
+            }
+
+            var (parsed, bms) = parseTask.Result;
             _currentBms = bms;
 
             ChartInfoText.Text =
-                $"출처 {entry.SourceFile}  |  BPM {parsed.InitialBpm:0.##}  |  마디 {parsed.MeasureCount}  |  이벤트 {parsed.Notes.Count}개";
+                $"출처 {entry.SourceFile}  |  BPM {parsed.InitialBpm:0.##}  |  마디 {parsed.MeasureCount}  |  이벤트 {parsed.Notes.Count}개  |  커버 {entry.CoverName ?? "없음"}";
             BmsPreviewBox.Text = bms;
             RawPreviewBox.Text = entry.RawScoreText;
             ExportBmsBtn.IsEnabled = true;
             CopyBmsBtn.IsEnabled = true;
             ExportRawBtn.IsEnabled = true;
+            ExportPkgBtn.IsEnabled = true;
             StatusText.Text = "로드 완료";
         }
         catch (Exception ex)
@@ -130,5 +165,37 @@ public partial class MainWindow : Window
         await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
         await writer.WriteAsync(_currentEntry.RawScoreText);
         StatusText.Text = $"저장됨: {file.Name}";
+    }
+
+    private async void OnExportPackageClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_currentEntry == null || string.IsNullOrEmpty(_currentBms)) return;
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "추출할 상위 폴더 선택",
+            AllowMultiple = false
+        });
+        if (folders.Count == 0) return;
+        string? parentDir = folders[0].TryGetLocalPath();
+        if (string.IsNullOrEmpty(parentDir)) return;
+
+        try
+        {
+            string outDir = Path.Combine(parentDir, _currentEntry.Name);
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(Path.Combine(outDir, $"{_currentEntry.Name}.bms"), _currentBms, new System.Text.UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(outDir, "score.txt"), _currentEntry.RawScoreText, new System.Text.UTF8Encoding(false));
+            if (_currentCoverBitmap != null)
+            {
+                await using var fs = File.Create(Path.Combine(outDir, "cover.png"));
+                _currentCoverBitmap.Save(fs, new PngBitmapEncoderOptions());
+            }
+            StatusText.Text = $"추출 완료: {outDir} (커버 {(_currentCoverBitmap != null ? "O" : "X")})";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"추출 실패: {ex.Message}";
+        }
     }
 }

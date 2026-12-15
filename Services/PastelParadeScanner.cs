@@ -1,6 +1,7 @@
 using System.Text;
 using AssetsTools.NET;
 using AssetsTools.NET.Extra;
+using AssetsTools.NET.Texture;
 using PastelParadeBmsViewer.Models;
 using PastelParadeBmsViewer.Parsers;
 
@@ -18,32 +19,99 @@ public static class PastelParadeScanner
         string dataDir = Path.Combine(gameRoot, "PastelParade_Data");
         if (!Directory.Exists(dataDir)) return [];
 
-        var results = new List<StageChartEntry>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // 1. resources.assets + sharedassets*.assets
+        // 1. Thumbnail_* 커버 텍스처 인덱스 수집 (sharedassets1.assets 우선)
+        var coverIndex = new Dictionary<string, (string FilePath, long PathId, string Name)>(StringComparer.OrdinalIgnoreCase);
         var assetFiles = Directory.GetFiles(dataDir, "*.assets")
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         foreach (var af in assetFiles)
-            ScanFile(af, isBundle: false, results, seen);
+            ScanThumbnailTextures(af, coverIndex);
 
-        // 2. StreamingAssets/aa/StandaloneWindows64/*.bundle
+        // 2. MornBeatScore TextAsset 스캔
+        var results = new List<StageChartEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var af in assetFiles)
+            ScanScoreFile(af, isBundle: false, coverIndex, results, seen);
+
         string aaDir = Path.Combine(dataDir, "StreamingAssets", "aa", "StandaloneWindows64");
         if (Directory.Exists(aaDir))
         {
             foreach (var bun in Directory.GetFiles(aaDir, "*.bundle"))
-                ScanFile(bun, isBundle: true, results, seen);
+                ScanScoreFile(bun, isBundle: true, coverIndex, results, seen);
         }
 
         results.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
         return results;
     }
 
-    private static void ScanFile(
+    private static void ScanThumbnailTextures(
+        string assetFilePath,
+        Dictionary<string, (string FilePath, long PathId, string Name)> coverIndex)
+    {
+        var am = new AssetsManager();
+        try
+        {
+            var afile = am.LoadAssetsFile(assetFilePath, loadDeps: false);
+            foreach (var info in afile.file.GetAssetsOfType(AssetClassID.Texture2D))
+            {
+                var reader = afile.file.Reader;
+                reader.Position = info.GetAbsoluteByteOffset(afile.file);
+                int len = reader.ReadInt32();
+                if (len <= 0 || len > 512) continue;
+                string name = Encoding.UTF8.GetString(reader.ReadBytes(len));
+                if (!name.StartsWith("Thumbnail_", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string key = name["Thumbnail_".Length..];
+                coverIndex.TryAdd(key, (assetFilePath, info.PathId, name));
+            }
+        }
+        catch
+        {
+            // 무시
+        }
+        finally
+        {
+            am.UnloadAll(true);
+        }
+    }
+
+    private static (string FilePath, long PathId, string Name)? MatchCover(
+        string chartName,
+        Dictionary<string, (string FilePath, long PathId, string Name)> coverIndex)
+    {
+        string key = chartName;
+        if (key.StartsWith("Score_", StringComparison.OrdinalIgnoreCase))
+            key = key["Score_".Length..];
+
+        // 1. 정확 일치 (예: 1-1, 2-3Y)
+        if (coverIndex.TryGetValue(key, out var exact))
+            return exact;
+
+        // 2. 끝의 X/Y/Z 변형 접미사 제거 폴백 (예: 1-1X -> 1-1)
+        string trimmed = key.TrimEnd('X', 'Y', 'Z', 'x', 'y', 'z');
+        if (!string.IsNullOrEmpty(trimmed) && coverIndex.TryGetValue(trimmed, out var baseMatch))
+            return baseMatch;
+
+        // 3. 언더스코어/하이픈 정규화 폴백
+        string hyphen = trimmed.Replace('_', '-');
+        if (coverIndex.TryGetValue(hyphen, out var hypMatch))
+            return hypMatch;
+
+        // 4. Title 썸네일 최종 폴백은 하지 않고, 부분 일치만 시도
+        foreach (var (k, v) in coverIndex)
+        {
+            if (k.Length >= 3 && key.Contains(k, StringComparison.OrdinalIgnoreCase))
+                return v;
+        }
+        return null;
+    }
+
+    private static void ScanScoreFile(
         string filePath,
         bool isBundle,
+        Dictionary<string, (string FilePath, long PathId, string Name)> coverIndex,
         List<StageChartEntry> output,
         HashSet<string> seen)
     {
@@ -74,10 +142,7 @@ public static class PastelParadeScanner
                         bytes = bf["m_Script"].AsByteArray;
                     }
                 }
-                catch
-                {
-                    // TypeTree 미포함 Unity 6 assets 폴백
-                }
+                catch { }
 
                 if (bytes == null && !TryReadTextAssetDirect(afile.file, info, out name, out bytes))
                     continue;
@@ -92,16 +157,191 @@ public static class PastelParadeScanner
                 string key = $"{assetName}@{Path.GetFileName(filePath)}";
                 if (!seen.Add(key)) continue;
 
-                output.Add(new StageChartEntry(assetName, assetName, Path.GetFileName(filePath), 120.0, text));
+                var cover = MatchCover(assetName, coverIndex);
+                output.Add(new StageChartEntry(
+                    assetName,
+                    assetName,
+                    Path.GetFileName(filePath),
+                    120.0,
+                    text,
+                    cover?.FilePath,
+                    cover?.PathId,
+                    cover?.Name));
             }
         }
-        catch
-        {
-            // 비호환 파일 무시
-        }
+        catch { }
         finally
         {
             am.UnloadAll(true);
+        }
+    }
+
+    public static (int Width, int Height, byte[] Bgra)? LoadCoverBgra(StageChartEntry entry)
+    {
+        if (string.IsNullOrWhiteSpace(entry.CoverAssetFile) || entry.CoverPathId == null || !File.Exists(entry.CoverAssetFile))
+            return null;
+
+        var am = new AssetsManager();
+        try
+        {
+            var afile = am.LoadAssetsFile(entry.CoverAssetFile, loadDeps: false);
+            var info = afile.file.GetAssetInfo(entry.CoverPathId.Value);
+            if (info == null) return null;
+
+            // 1. TypeTree가 있는 경우 AssetsTools 표준 경로
+            try
+            {
+                var bf = am.GetBaseField(afile, info);
+                if (bf != null)
+                {
+                    var tex = TextureFile.ReadTextureFile(bf);
+                    byte[] raw = tex.FillPictureData(afile);
+                    if (raw != null && raw.Length > 0 && tex.m_Width > 0 && tex.m_Height > 0)
+                    {
+                        byte[] bgra = tex.DecodeTextureRaw(raw, useBgra: true);
+                        if (bgra != null && bgra.Length > 0)
+                            return FlipVertical(tex.m_Width, tex.m_Height, bgra);
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Unity 6 TypeTree 미포함 .assets 직접 Texture2D 바이너리 디코딩
+            if (TryReadUnity6Texture2D(afile.file, info, entry.CoverAssetFile, out int width, out int height, out int format, out byte[]? rawBytes) &&
+                rawBytes != null && rawBytes.Length > 0)
+            {
+                var tex = new TextureFile
+                {
+                    m_Width = width,
+                    m_Height = height,
+                    m_TextureFormat = format
+                };
+                byte[]? bgra = tex.DecodeTextureRaw(rawBytes, useBgra: true);
+                if (bgra != null && bgra.Length > 0)
+                    return FlipVertical(width, height, bgra);
+            }
+        }
+        catch { }
+        finally
+        {
+            am.UnloadAll(true);
+        }
+        return null;
+    }
+
+    private static (int Width, int Height, byte[] Bgra) FlipVertical(int w, int h, byte[] bgra)
+    {
+        byte[] flipped = new byte[bgra.Length];
+        int stride = w * 4;
+        for (int y = 0; y < h; y++)
+        {
+            int srcOffset = (h - 1 - y) * stride;
+            int dstOffset = y * stride;
+            if (srcOffset + stride <= bgra.Length && dstOffset + stride <= flipped.Length)
+                Buffer.BlockCopy(bgra, srcOffset, flipped, dstOffset, stride);
+        }
+        return (w, h, flipped);
+    }
+
+    private static bool TryReadUnity6Texture2D(
+        AssetsFile file,
+        AssetFileInfo info,
+        string assetFilePath,
+        out int width,
+        out int height,
+        out int format,
+        out byte[]? rawBytes)
+    {
+        width = height = format = 0;
+        rawBytes = null;
+        try
+        {
+            var r = file.Reader;
+            r.Position = info.GetAbsoluteByteOffset(file);
+
+            // m_Name
+            int nameLen = r.ReadInt32();
+            if (nameLen < 0 || nameLen > 4096) return false;
+            r.Position += nameLen;
+            r.Align();
+
+            // Unity 6: m_DownscaleFallback(1), m_IsAlphaChannelOptional(1), align4 (총 4B, m_ForcedFallbackFormat 제거됨)
+            r.ReadByte();
+            r.ReadByte();
+            r.Align();
+
+            width = r.ReadInt32();
+            height = r.ReadInt32();
+            int completeImageSize = r.ReadInt32();
+            int mipsStripped = r.ReadInt32();
+            format = r.ReadInt32();
+            int mipCount = r.ReadInt32();
+
+            if (width <= 0 || width > 16384 || height <= 0 || height > 16384)
+                return false;
+
+            // m_IsReadable(1), m_IsPreProcessed(1), m_IgnoreMipmapLimit(1), align4
+            r.ReadByte();
+            r.ReadByte();
+            r.ReadByte();
+            r.Align();
+
+            // m_MipmapLimitGroupName (string)
+            int grpLen = r.ReadInt32();
+            if (grpLen < 0 || grpLen > 1024) return false;
+            r.Position += grpLen;
+            r.Align();
+
+            // m_StreamingMipmaps(1), align4, m_StreamingMipmapsPriority(4)
+            r.ReadByte();
+            r.Align();
+            r.ReadInt32();
+
+            // m_ImageCount(4), m_TextureDimension(4)
+            r.ReadInt32();
+            r.ReadInt32();
+
+            // GLTextureSettings (24 bytes: 6 * 4B)
+            r.Position += 24;
+
+            // m_LightmapFormat(4), m_ColorSpace(4)
+            r.ReadInt32();
+            r.ReadInt32();
+
+            // m_PlatformBlob (byte[])
+            int blobLen = r.ReadInt32();
+            if (blobLen < 0 || blobLen > 64 * 1024 * 1024) return false;
+            r.Position += blobLen;
+            r.Align();
+
+            // image data (byte[])
+            int imgLen = r.ReadInt32();
+            if (imgLen > 0)
+            {
+                rawBytes = r.ReadBytes(imgLen);
+                return true;
+            }
+            r.Align();
+
+            // StreamingInfo m_StreamData: offset(ulong), size(uint), path(string)
+            ulong streamOffset = r.ReadUInt64();
+            uint streamSize = r.ReadUInt32();
+            int pathLen = r.ReadInt32();
+            if (pathLen <= 0 || pathLen > 1024 || streamSize == 0) return false;
+            string streamPath = Encoding.UTF8.GetString(r.ReadBytes(pathLen));
+
+            string resSPath = Path.Combine(Path.GetDirectoryName(assetFilePath)!, Path.GetFileName(streamPath));
+            if (!File.Exists(resSPath)) return false;
+
+            using var fs = File.OpenRead(resSPath);
+            fs.Position = (long)streamOffset;
+            rawBytes = new byte[streamSize];
+            int read = fs.Read(rawBytes, 0, (int)streamSize);
+            return read == (int)streamSize;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -131,12 +371,14 @@ public static class PastelParadeScanner
     public static void RunVerifyCli(string gameRoot)
     {
         var charts = ScanCharts(gameRoot);
-        Console.WriteLine($"Total PastelParade score charts: {charts.Count}");
-        foreach (var entry in charts.Take(8))
+        int withCover = charts.Count(c => c.CoverPathId != null);
+        Console.WriteLine($"Total PastelParade score charts: {charts.Count} (with cover: {withCover})");
+        foreach (var entry in charts.Take(6))
         {
             var parsed = MornBeatScoreParser.Parse(entry.Id, entry.Name, entry.RawScoreText, entry.Bpm);
-            string bms = BmsExporter.ToBms(parsed);
-            Console.WriteLine($"  [{entry.SourceFile}] {entry.Name}: Measures={parsed.MeasureCount}, Notes={parsed.Notes.Count}, BPM={parsed.InitialBpm:0.##}, BMS={bms.Split('\n').Length} lines");
+            var cover = LoadCoverBgra(entry);
+            string coverStr = cover is { } c ? $"{c.Width}x{c.Height} ({entry.CoverName})" : "NONE";
+            Console.WriteLine($"  [{entry.SourceFile}] {entry.Name}: Measures={parsed.MeasureCount}, Notes={parsed.Notes.Count}, Cover={coverStr}");
         }
     }
 }
