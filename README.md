@@ -4,8 +4,9 @@
 
 ## 주요 기능
 - `PastelParade_Data\sharedassets*.assets` 등에서 **51개** 공식 `MornBeatScore` 스테이지 채보 스캔
+- `sharedassets1.assets`의 `Thumbnail_*` (`1600×900`) 공식 스테이지 커버 이미지 디코딩·미리보기 지원
 - 마디 텍스트(`0` 빈 틱, `[1f]` 동시 이벤트) 파싱 및 `#BMSEDITER_PROFILE pastel_parade` 규격 `.bms` 변환
-- 변환된 `.bms` 및 원본 `score.txt` 미리보기·복사·저장 지원
+- 변환된 `.bms`, 원본 `score.txt`, 커버 `cover.png` 개별 저장 및 폴더째 추출 지원
 
 ## 빌드 및 실행
 ```powershell
