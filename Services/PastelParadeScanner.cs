@@ -10,7 +10,21 @@ namespace PastelParadeBmsViewer.Services;
 public static class PastelParadeScanner
 {
     public const string DefaultGamePath = @"H:\steam\steamapps\common\PastelParade";
-    private const int MaxTextureBytes = 64 * 1024 * 1024;
+
+    /// <summary>
+    /// 오디오 클립·텍스처 같은 리소스 한 개의 최대 크기. 뷰어 7종이 같은 값을 쓴다.
+    /// 8K RGBA 텍스처(256MB)도 들어가도록 512MB로 둔다.
+    /// </summary>
+    public const long MaxResourceBytes = 512L * 1024 * 1024;
+
+    /// <summary>텍스처 안에 바로 들어 있는 이미지 바이트 길이가 음수가 아니고, 상한과 남은 스트림 안인지 확인한다.</summary>
+    public static bool IsValidInlineImageLength(int length, long remaining)
+        => length >= 0 && length <= MaxResourceBytes && length <= remaining;
+
+    /// <summary>.resS 스트림 조각(offset/size)이 상한 이하이고 파일 범위 안인지 확인한다.</summary>
+    public static bool IsValidStreamSlice(ulong offset, uint size, long fileLength)
+        => size > 0 && size <= MaxResourceBytes && fileLength >= 0
+           && offset <= (ulong)fileLength && size <= (ulong)fileLength - offset;
 
     public static IReadOnlyList<StageChartEntry> ScanCharts(string gameRoot)
     {
@@ -317,11 +331,9 @@ public static class PastelParadeScanner
 
             // image data (byte[])
             int imgLen = r.ReadInt32();
-            if (imgLen < 0 || imgLen > MaxTextureBytes) return false;
+            if (!IsValidInlineImageLength(imgLen, r.BaseStream.Length - r.Position)) return false;
             if (imgLen > 0)
             {
-                long remaining = r.BaseStream.Length - r.Position;
-                if (imgLen > remaining) return false;
                 rawBytes = r.ReadBytes(imgLen);
                 return rawBytes.Length == imgLen;
             }
@@ -331,7 +343,7 @@ public static class PastelParadeScanner
             ulong streamOffset = r.ReadUInt64();
             uint streamSize = r.ReadUInt32();
             int pathLen = r.ReadInt32();
-            if (pathLen <= 0 || pathLen > 1024 || streamSize == 0 || streamSize > MaxTextureBytes) return false;
+            if (pathLen <= 0 || pathLen > 1024 || streamSize == 0 || streamSize > MaxResourceBytes) return false;
             long pathRemaining = r.BaseStream.Length - r.Position;
             if (pathLen > pathRemaining) return false;
             string streamPath = Encoding.UTF8.GetString(r.ReadBytes(pathLen));
@@ -340,12 +352,12 @@ public static class PastelParadeScanner
             if (!File.Exists(resSPath)) return false;
 
             using var fs = File.OpenRead(resSPath);
-            ulong fileLen = (ulong)fs.Length;
-            if (streamOffset > fileLen || streamSize > fileLen - streamOffset) return false;
+            if (!IsValidStreamSlice(streamOffset, streamSize, fs.Length)) return false;
             fs.Position = (long)streamOffset;
             rawBytes = new byte[streamSize];
-            int read = fs.Read(rawBytes, 0, (int)streamSize);
-            return read == (int)streamSize;
+            // Read 한 번은 요청보다 적게 돌려줄 수 있으므로 끝까지 채워 읽는다.
+            fs.ReadExactly(rawBytes);
+            return true;
         }
         catch
         {
