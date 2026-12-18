@@ -19,6 +19,10 @@ public partial class MainWindow : Window
     private StageChartEntry? _currentEntry;
     private WriteableBitmap? _currentCoverBitmap;
     private string _currentBms = string.Empty;
+    private string _currentWarning = string.Empty;
+    // 늦게 끝난 이전 로드 결과가 현재 선택을 덮어쓰지 않도록 요청 세대 번호로 구분
+    private int _chartLoadGeneration;
+    private bool _exportBusy;
 
     public MainWindow()
     {
@@ -33,17 +37,16 @@ public partial class MainWindow : Window
     {
         string root = PathBox.Text ?? string.Empty;
         StatusText.Text = "스캔 중...";
+        _chartLoadGeneration++;
         ChartList.ItemsSource = null;
         _currentEntry = null;
         _currentCoverBitmap = null;
         _currentBms = string.Empty;
+        _currentWarning = string.Empty;
         CoverImage.Source = null;
         NoCoverText.IsVisible = true;
         ChartTitleText.Text = "채보를 선택하세요";
-        ExportBmsBtn.IsEnabled = false;
-        CopyBmsBtn.IsEnabled = false;
-        ExportRawBtn.IsEnabled = false;
-        ExportPkgBtn.IsEnabled = false;
+        UpdateExportButtons();
 
         try
         {
@@ -77,7 +80,11 @@ public partial class MainWindow : Window
         if (idx < 0 || idx >= _filteredCharts.Count) return;
 
         var entry = _filteredCharts[idx];
+        int generation = ++_chartLoadGeneration;
         _currentEntry = entry;
+        _currentBms = string.Empty;
+        _currentWarning = string.Empty;
+        UpdateExportButtons();
         _currentCoverBitmap = null;
         CoverImage.Source = null;
         NoCoverText.IsVisible = true;
@@ -90,10 +97,11 @@ public partial class MainWindow : Window
             var parseTask = Task.Run(() =>
             {
                 var parsed = MornBeatScoreParser.Parse(entry.Id, entry.Name, entry.RawScoreText, entry.Bpm);
-                string bms = BmsExporter.ToBms(parsed);
-                return (parsed, bms);
+                var export = BmsExporter.Export(parsed);
+                return (parsed, export);
             });
             await Task.WhenAll(coverTask, parseTask);
+            if (generation != _chartLoadGeneration) return; // 그 사이 다른 채보가 선택됨
 
             if (coverTask.Result is { } c)
             {
@@ -109,93 +117,174 @@ public partial class MainWindow : Window
                 NoCoverText.IsVisible = false;
             }
 
-            var (parsed, bms) = parseTask.Result;
+            var (parsed, export) = parseTask.Result;
+            string bms = export.Text;
             _currentBms = bms;
+            _currentWarning = export.WarningText;
 
             ChartInfoText.Text =
                 $"출처 {entry.SourceFile}  |  BPM {parsed.InitialBpm:0.##}  |  마디 {parsed.MeasureCount}  |  이벤트 {parsed.Notes.Count}개  |  커버 {entry.CoverName ?? "없음"}";
             BmsPreviewBox.Text = bms;
             RawPreviewBox.Text = entry.RawScoreText;
-            ExportBmsBtn.IsEnabled = true;
-            CopyBmsBtn.IsEnabled = true;
-            ExportRawBtn.IsEnabled = true;
-            ExportPkgBtn.IsEnabled = true;
-            StatusText.Text = "로드 완료";
+            UpdateExportButtons();
+            StatusText.Text = WithWarning("로드 완료", _currentWarning);
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"파싱 실패: {ex.Message}";
+            if (generation == _chartLoadGeneration)
+                StatusText.Text = $"파싱 실패: {ex.Message}";
         }
     }
 
     private async void OnExportBmsClicked(object? sender, RoutedEventArgs e)
     {
-        if (_currentEntry == null || string.IsNullOrEmpty(_currentBms)) return;
-        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        if (_currentEntry == null || string.IsNullOrEmpty(_currentBms) || _exportBusy) return;
+        var entry = _currentEntry;
+        string bms = _currentBms;
+        string warning = _currentWarning;
+        BeginExport();
+        try
         {
-            Title = "BMS 파일 저장",
-            SuggestedFileName = $"{_currentEntry.Name}.bms",
-            DefaultExtension = "bms",
-        });
-        if (file == null) return;
-        await using var stream = await file.OpenWriteAsync();
-        await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
-        await writer.WriteAsync(_currentBms);
-        StatusText.Text = $"저장됨: {file.Name}";
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "BMS 파일 저장",
+                SuggestedFileName = FileNameSanitizer.Sanitize(entry.Name, "chart") + ".bms",
+                DefaultExtension = "bms",
+            });
+            if (file == null) return;
+            await using var stream = await file.OpenWriteAsync();
+            await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
+            await writer.WriteAsync(bms);
+            StatusText.Text = WithWarning($"저장됨: {file.Name}", warning);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"저장 실패: {ex.Message}";
+        }
+        finally
+        {
+            EndExport();
+        }
     }
 
     private async void OnCopyBmsClicked(object? sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_currentBms) || Clipboard == null) return;
-        await Clipboard.SetTextAsync(_currentBms);
-        StatusText.Text = "BMS 텍스트를 클립보드에 복사했습니다.";
+        if (string.IsNullOrEmpty(_currentBms) || Clipboard == null || _exportBusy) return;
+        string bms = _currentBms;
+        BeginExport();
+        try
+        {
+            await Clipboard.SetTextAsync(bms);
+            StatusText.Text = "BMS 텍스트를 클립보드에 복사했습니다.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"복사 실패: {ex.Message}";
+        }
+        finally
+        {
+            EndExport();
+        }
     }
 
     private async void OnExportRawClicked(object? sender, RoutedEventArgs e)
     {
-        if (_currentEntry == null) return;
-        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        if (_currentEntry == null || _exportBusy) return;
+        var entry = _currentEntry;
+        BeginExport();
+        try
         {
-            Title = "원본 score.txt 저장",
-            SuggestedFileName = $"{_currentEntry.Name}.txt",
-            DefaultExtension = "txt",
-        });
-        if (file == null) return;
-        await using var stream = await file.OpenWriteAsync();
-        await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
-        await writer.WriteAsync(_currentEntry.RawScoreText);
-        StatusText.Text = $"저장됨: {file.Name}";
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "원본 score.txt 저장",
+                SuggestedFileName = FileNameSanitizer.Sanitize(entry.Name, "score") + ".txt",
+                DefaultExtension = "txt",
+            });
+            if (file == null) return;
+            await using var stream = await file.OpenWriteAsync();
+            await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
+            await writer.WriteAsync(entry.RawScoreText);
+            StatusText.Text = $"저장됨: {file.Name}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"저장 실패: {ex.Message}";
+        }
+        finally
+        {
+            EndExport();
+        }
     }
 
     private async void OnExportPackageClicked(object? sender, RoutedEventArgs e)
     {
-        if (_currentEntry == null || string.IsNullOrEmpty(_currentBms)) return;
+        if (_currentEntry == null || string.IsNullOrEmpty(_currentBms) || _exportBusy) return;
 
-        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = "추출할 상위 폴더 선택",
-            AllowMultiple = false
-        });
-        if (folders.Count == 0) return;
-        string? parentDir = folders[0].TryGetLocalPath();
-        if (string.IsNullOrEmpty(parentDir)) return;
-
+        var entry = _currentEntry;
+        string bms = _currentBms;
+        string warning = _currentWarning;
+        var coverBmp = _currentCoverBitmap;
+        BeginExport();
         try
         {
-            string outDir = Path.Combine(parentDir, _currentEntry.Name);
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "추출할 상위 폴더 선택",
+                AllowMultiple = false
+            });
+            if (folders.Count == 0) return;
+            string? parentDir = folders[0].TryGetLocalPath();
+            if (string.IsNullOrEmpty(parentDir)) return;
+
+            string safeName = FileNameSanitizer.Sanitize(entry.Name, "chart");
+            string outDir = Path.Combine(parentDir, safeName);
             Directory.CreateDirectory(outDir);
-            File.WriteAllText(Path.Combine(outDir, $"{_currentEntry.Name}.bms"), _currentBms, new System.Text.UTF8Encoding(false));
-            File.WriteAllText(Path.Combine(outDir, "score.txt"), _currentEntry.RawScoreText, new System.Text.UTF8Encoding(false));
-            if (_currentCoverBitmap != null)
+            // 에셋 이름이 score/cover라도 score.txt·cover.png와 겹치지 않도록 같은 이름 집합으로 관리
+            var usedNames = FileNameSanitizer.CreateNameSet();
+            usedNames.Add("score.txt");
+            usedNames.Add("cover.png");
+            string bmsName = FileNameSanitizer.MakeUniqueFileName(safeName, ".bms", usedNames, "chart");
+            File.WriteAllText(Path.Combine(outDir, bmsName), bms, new System.Text.UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(outDir, "score.txt"), entry.RawScoreText, new System.Text.UTF8Encoding(false));
+            if (coverBmp != null)
             {
                 await using var fs = File.Create(Path.Combine(outDir, "cover.png"));
-                _currentCoverBitmap.Save(fs, new PngBitmapEncoderOptions());
+                coverBmp.Save(fs, new PngBitmapEncoderOptions());
             }
-            StatusText.Text = $"추출 완료: {outDir} (커버 {(_currentCoverBitmap != null ? "O" : "X")})";
+            StatusText.Text = WithWarning($"추출 완료: {outDir} (커버 {(coverBmp != null ? "O" : "X")})", warning);
         }
         catch (Exception ex)
         {
             StatusText.Text = $"추출 실패: {ex.Message}";
         }
+        finally
+        {
+            EndExport();
+        }
     }
+
+    private void BeginExport()
+    {
+        _exportBusy = true;
+        UpdateExportButtons();
+    }
+
+    private void EndExport()
+    {
+        _exportBusy = false;
+        UpdateExportButtons();
+    }
+
+    /// <summary>내보내기 중에는 버튼을 잠그고, 끝나면 현재 로드 상태에 맞춰 다시 켠다.</summary>
+    private void UpdateExportButtons()
+    {
+        bool ready = !_exportBusy && _currentEntry != null && !string.IsNullOrEmpty(_currentBms);
+        ExportBmsBtn.IsEnabled = ready;
+        CopyBmsBtn.IsEnabled = ready;
+        ExportRawBtn.IsEnabled = ready;
+        ExportPkgBtn.IsEnabled = ready;
+    }
+
+    private static string WithWarning(string message, string warning) =>
+        string.IsNullOrEmpty(warning) ? message : $"{message} — 경고: {warning}";
 }

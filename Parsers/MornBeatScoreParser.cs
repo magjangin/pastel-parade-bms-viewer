@@ -13,6 +13,13 @@ public static partial class MornBeatScoreParser
     [GeneratedRegex(@"bpm\s*[:=]?\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase)]
     private static partial Regex BpmRegex();
 
+    // 메타데이터 줄: "bpm 150" / "bpm=150" 또는 "title: ..." 처럼 두 글자 이상 영문 키 뒤에 : 또는 = 가 오는 줄
+    [GeneratedRegex(@"^(?:bpm\b|[A-Za-z_]{2,}\s*[:=])", RegexOptions.IgnoreCase)]
+    private static partial Regex MetadataLineRegex();
+
+    /// <summary>마디 데이터가 아닌 메타데이터 줄인지 (마디로 세지 않는다).</summary>
+    public static bool IsMetadataLine(string line) => MetadataLineRegex().IsMatch(line.Trim());
+
     public static bool LooksLikeMornBeatScore(string name, string text)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length < 16) return false;
@@ -61,6 +68,7 @@ public static partial class MornBeatScoreParser
         {
             string line = StripComment(rawLine).Trim();
             if (line.Length == 0) continue;
+            if (IsMetadataLine(line)) continue; // bpm 등 메타데이터 줄을 0마디로 파싱하지 않음
 
             // 콤마/파이프가 마디 구분자로 쓰인 경우 분리
             var tokens = TokenizeMeasure(line);
