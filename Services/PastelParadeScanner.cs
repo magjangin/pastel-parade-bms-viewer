@@ -10,6 +10,7 @@ namespace PastelParadeBmsViewer.Services;
 public static class PastelParadeScanner
 {
     public const string DefaultGamePath = @"H:\steam\steamapps\common\PastelParade";
+    private const int MaxTextureBytes = 64 * 1024 * 1024;
 
     public static IReadOnlyList<StageChartEntry> ScanCharts(string gameRoot)
     {
@@ -316,10 +317,13 @@ public static class PastelParadeScanner
 
             // image data (byte[])
             int imgLen = r.ReadInt32();
+            if (imgLen < 0 || imgLen > MaxTextureBytes) return false;
             if (imgLen > 0)
             {
+                long remaining = r.BaseStream.Length - r.Position;
+                if (imgLen > remaining) return false;
                 rawBytes = r.ReadBytes(imgLen);
-                return true;
+                return rawBytes.Length == imgLen;
             }
             r.Align();
 
@@ -327,13 +331,17 @@ public static class PastelParadeScanner
             ulong streamOffset = r.ReadUInt64();
             uint streamSize = r.ReadUInt32();
             int pathLen = r.ReadInt32();
-            if (pathLen <= 0 || pathLen > 1024 || streamSize == 0) return false;
+            if (pathLen <= 0 || pathLen > 1024 || streamSize == 0 || streamSize > MaxTextureBytes) return false;
+            long pathRemaining = r.BaseStream.Length - r.Position;
+            if (pathLen > pathRemaining) return false;
             string streamPath = Encoding.UTF8.GetString(r.ReadBytes(pathLen));
 
             string resSPath = Path.Combine(Path.GetDirectoryName(assetFilePath)!, Path.GetFileName(streamPath));
             if (!File.Exists(resSPath)) return false;
 
             using var fs = File.OpenRead(resSPath);
+            ulong fileLen = (ulong)fs.Length;
+            if (streamOffset > fileLen || streamSize > fileLen - streamOffset) return false;
             fs.Position = (long)streamOffset;
             rawBytes = new byte[streamSize];
             int read = fs.Read(rawBytes, 0, (int)streamSize);
