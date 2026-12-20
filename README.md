@@ -24,5 +24,6 @@
 ## 빌드 및 실행
 ```powershell
 dotnet build PastelParadeBmsViewer.csproj -c Release
+dotnet test PastelParadeBmsViewer.Tests\PastelParadeBmsViewer.Tests.csproj -c Release
 dotnet run --project PastelParadeBmsViewer.csproj -c Release
 ```

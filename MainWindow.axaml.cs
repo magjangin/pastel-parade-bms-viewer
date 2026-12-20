@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
@@ -14,13 +15,18 @@ namespace PastelParadeBmsViewer;
 
 public partial class MainWindow : Window
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
     private List<StageChartEntry> _allCharts = [];
     private List<StageChartEntry> _filteredCharts = [];
     private StageChartEntry? _currentEntry;
     private WriteableBitmap? _currentCoverBitmap;
+    private WriteableBitmap? _activeExportBitmap;
+    private bool _disposeExportBitmapOnFinish;
     private string _currentBms = string.Empty;
     private string _currentWarning = string.Empty;
-    // 늦게 끝난 이전 로드 결과가 현재 선택을 덮어쓰지 않도록 요청 세대 번호로 구분
+    // 늦게 끝난 이전 스캔/로드 결과가 현재 상태를 덮어쓰지 않도록 요청 세대 번호로 구분
+    private int _scanGeneration;
     private int _chartLoadGeneration;
     private bool _exportBusy;
 
@@ -35,29 +41,34 @@ public partial class MainWindow : Window
 
     private async Task ScanAsync()
     {
+        int scanGen = ++_scanGeneration;
         string root = PathBox.Text ?? string.Empty;
         StatusText.Text = "스캔 중...";
         _chartLoadGeneration++;
         ChartList.ItemsSource = null;
         _currentEntry = null;
-        _currentCoverBitmap = null;
         _currentBms = string.Empty;
         _currentWarning = string.Empty;
-        CoverImage.Source = null;
+        SetCoverBitmap(null);
         NoCoverText.IsVisible = true;
         ChartTitleText.Text = "채보를 선택하세요";
+        ChartInfoText.Text = "스테이지 채보를 선택하면 커버, BMS, 원본 score.txt가 표시됩니다.";
+        BmsPreviewBox.Text = string.Empty;
+        RawPreviewBox.Text = string.Empty;
         UpdateExportButtons();
 
         try
         {
             var charts = await Task.Run(() => PastelParadeScanner.ScanCharts(root));
+            if (scanGen != _scanGeneration) return;
             _allCharts = charts.ToList();
             ApplyFilter();
             StatusText.Text = $"{_allCharts.Count}개 채보 발견";
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"스캔 실패: {ex.Message}";
+            if (scanGen == _scanGeneration)
+                StatusText.Text = $"스캔 실패: {ex.Message}";
         }
     }
 
@@ -85,10 +96,12 @@ public partial class MainWindow : Window
         _currentBms = string.Empty;
         _currentWarning = string.Empty;
         UpdateExportButtons();
-        _currentCoverBitmap = null;
-        CoverImage.Source = null;
+        SetCoverBitmap(null);
         NoCoverText.IsVisible = true;
         ChartTitleText.Text = entry.Name;
+        ChartInfoText.Text = string.Empty;
+        BmsPreviewBox.Text = string.Empty;
+        RawPreviewBox.Text = string.Empty;
         StatusText.Text = $"{entry.Name} 로드 중...";
 
         try
@@ -111,9 +124,20 @@ public partial class MainWindow : Window
                     PixelFormat.Bgra8888,
                     AlphaFormat.Unpremul);
                 using (var fb = wb.Lock())
-                    Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, fb.RowBytes * c.Height));
-                _currentCoverBitmap = wb;
-                CoverImage.Source = wb;
+                {
+                    int stride = c.Width * 4;
+                    if (fb.RowBytes == stride)
+                    {
+                        Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, fb.RowBytes * c.Height));
+                    }
+                    else
+                    {
+                        int copyBytes = Math.Min(stride, fb.RowBytes);
+                        for (int y = 0; y < c.Height; y++)
+                            Marshal.Copy(c.Bgra, y * stride, fb.Address + y * fb.RowBytes, copyBytes);
+                    }
+                }
+                SetCoverBitmap(wb);
                 NoCoverText.IsVisible = false;
             }
 
@@ -153,7 +177,8 @@ public partial class MainWindow : Window
             });
             if (file == null) return;
             await using var stream = await file.OpenWriteAsync();
-            await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
+            if (stream.CanSeek) stream.SetLength(0);
+            await using var writer = new StreamWriter(stream, Utf8NoBom);
             await writer.WriteAsync(bms);
             StatusText.Text = WithWarning($"저장됨: {file.Name}", warning);
         }
@@ -202,7 +227,8 @@ public partial class MainWindow : Window
             });
             if (file == null) return;
             await using var stream = await file.OpenWriteAsync();
-            await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
+            if (stream.CanSeek) stream.SetLength(0);
+            await using var writer = new StreamWriter(stream, Utf8NoBom);
             await writer.WriteAsync(entry.RawScoreText);
             StatusText.Text = $"저장됨: {file.Name}";
         }
@@ -224,6 +250,8 @@ public partial class MainWindow : Window
         string bms = _currentBms;
         string warning = _currentWarning;
         var coverBmp = _currentCoverBitmap;
+        _activeExportBitmap = coverBmp;
+        _disposeExportBitmapOnFinish = false;
         BeginExport();
         try
         {
@@ -244,8 +272,8 @@ public partial class MainWindow : Window
             usedNames.Add("score.txt");
             usedNames.Add("cover.png");
             string bmsName = FileNameSanitizer.MakeUniqueFileName(safeName, ".bms", usedNames, "chart");
-            File.WriteAllText(Path.Combine(outDir, bmsName), bms, new System.Text.UTF8Encoding(false));
-            File.WriteAllText(Path.Combine(outDir, "score.txt"), entry.RawScoreText, new System.Text.UTF8Encoding(false));
+            await File.WriteAllTextAsync(Path.Combine(outDir, bmsName), bms, Utf8NoBom);
+            await File.WriteAllTextAsync(Path.Combine(outDir, "score.txt"), entry.RawScoreText, Utf8NoBom);
             if (coverBmp != null)
             {
                 await using var fs = File.Create(Path.Combine(outDir, "cover.png"));
@@ -259,8 +287,34 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _activeExportBitmap = null;
+            if (_disposeExportBitmapOnFinish)
+            {
+                _disposeExportBitmapOnFinish = false;
+                coverBmp?.Dispose();
+            }
             EndExport();
         }
+    }
+
+    private void SetCoverBitmap(WriteableBitmap? next)
+    {
+        var previous = _currentCoverBitmap;
+        _currentCoverBitmap = next;
+        CoverImage.Source = next;
+        if (previous != null && !ReferenceEquals(previous, next))
+        {
+            if (ReferenceEquals(previous, _activeExportBitmap))
+                _disposeExportBitmapOnFinish = true;
+            else
+                previous.Dispose();
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        SetCoverBitmap(null);
+        base.OnClosed(e);
     }
 
     private void BeginExport()

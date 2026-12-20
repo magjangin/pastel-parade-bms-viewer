@@ -28,7 +28,11 @@ public static class FileNameSanitizer
 
         string result = sb.ToString().Trim();
         if (result.Length > MaxLength)
+        {
             result = result[..MaxLength];
+            if (char.IsHighSurrogate(result[^1]))
+                result = result[..^1];
+        }
         result = result.TrimEnd('.', ' ');
 
         if (result.Length == 0)

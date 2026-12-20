@@ -26,6 +26,15 @@ public static class PastelParadeScanner
         => size > 0 && size <= MaxResourceBytes && fileLength >= 0
            && offset <= (ulong)fileLength && size <= (ulong)fileLength - offset;
 
+    /// <summary>디코딩된 BGRA 텍스처의 가로·세로와 버퍼 길이가 안전 범위(1~16384, 상한 512MB 이하)인지 확인한다.</summary>
+    public static bool IsValidDecodedTexture(int width, int height, int byteLength)
+    {
+        if (width <= 0 || width > 16384 || height <= 0 || height > 16384)
+            return false;
+        long expected = (long)width * height * 4;
+        return expected <= MaxResourceBytes && byteLength >= expected;
+    }
+
     public static IReadOnlyList<StageChartEntry> ScanCharts(string gameRoot)
     {
         if (string.IsNullOrWhiteSpace(gameRoot) || !Directory.Exists(gameRoot))
@@ -34,27 +43,38 @@ public static class PastelParadeScanner
         string dataDir = Path.Combine(gameRoot, "PastelParade_Data");
         if (!Directory.Exists(dataDir)) return [];
 
-        // 1. Thumbnail_* 커버 텍스처 인덱스 수집 (sharedassets1.assets 우선)
+        // 1. .assets 파일은 한 번씩만 열어 Thumbnail_* 인덱스와 MornBeatScore TextAsset을 동시에 수집
         var coverIndex = new Dictionary<string, (string FilePath, long PathId, string Name)>(StringComparer.OrdinalIgnoreCase);
-        var assetFiles = Directory.GetFiles(dataDir, "*.assets")
-            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        foreach (var af in assetFiles)
-            ScanThumbnailTextures(af, coverIndex);
-
-        // 2. MornBeatScore TextAsset 스캔
-        var results = new List<StageChartEntry>();
+        var rawCharts = new List<(string AssetName, string SourceFile, string Text)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var assetFiles = Directory.GetFiles(dataDir, "*.assets")
+            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
+
         foreach (var af in assetFiles)
-            ScanScoreFile(af, isBundle: false, coverIndex, results, seen);
+            ScanFile(af, isBundle: false, scanThumbnails: true, coverIndex, rawCharts, seen);
 
         string aaDir = Path.Combine(dataDir, "StreamingAssets", "aa", "StandaloneWindows64");
         if (Directory.Exists(aaDir))
         {
-            foreach (var bun in Directory.GetFiles(aaDir, "*.bundle"))
-                ScanScoreFile(bun, isBundle: true, coverIndex, results, seen);
+            foreach (var bun in Directory.GetFiles(aaDir, "*.bundle").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                ScanFile(bun, isBundle: true, scanThumbnails: false, coverIndex, rawCharts, seen);
+        }
+
+        // 2. 전체 커버 인덱스가 모인 뒤 일괄 매칭 (파일 순서와 무관하게 동일 결과 보장)
+        var results = new List<StageChartEntry>(rawCharts.Count);
+        foreach (var (assetName, sourceFile, text) in rawCharts)
+        {
+            var cover = MatchCover(assetName, coverIndex);
+            results.Add(new StageChartEntry(
+                assetName,
+                assetName,
+                sourceFile,
+                120.0,
+                text,
+                cover?.FilePath,
+                cover?.PathId,
+                cover?.Name));
         }
 
         results.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
@@ -62,33 +82,26 @@ public static class PastelParadeScanner
     }
 
     private static void ScanThumbnailTextures(
+        AssetsFile afile,
         string assetFilePath,
         Dictionary<string, (string FilePath, long PathId, string Name)> coverIndex)
     {
-        var am = new AssetsManager();
-        try
+        var reader = afile.Reader;
+        long streamLength = reader.BaseStream.Length;
+        foreach (var info in afile.GetAssetsOfType(AssetClassID.Texture2D))
         {
-            var afile = am.LoadAssetsFile(assetFilePath, loadDeps: false);
-            foreach (var info in afile.file.GetAssetsOfType(AssetClassID.Texture2D))
-            {
-                var reader = afile.file.Reader;
-                reader.Position = info.GetAbsoluteByteOffset(afile.file);
-                int len = reader.ReadInt32();
-                if (len <= 0 || len > 512) continue;
-                string name = Encoding.UTF8.GetString(reader.ReadBytes(len));
-                if (!name.StartsWith("Thumbnail_", StringComparison.OrdinalIgnoreCase)) continue;
+            long start = info.GetAbsoluteByteOffset(afile);
+            if (start < 0 || start > streamLength - 4) continue;
+            reader.Position = start;
+            int len = reader.ReadInt32();
+            if (len <= 0 || len > 512 || len > streamLength - reader.Position) continue;
+            byte[] nameBytes = reader.ReadBytes(len);
+            if (nameBytes.Length != len) continue;
+            string name = Encoding.UTF8.GetString(nameBytes);
+            if (!name.StartsWith("Thumbnail_", StringComparison.OrdinalIgnoreCase)) continue;
 
-                string key = name["Thumbnail_".Length..];
-                coverIndex.TryAdd(key, (assetFilePath, info.PathId, name));
-            }
-        }
-        catch
-        {
-            // 무시
-        }
-        finally
-        {
-            am.UnloadAll(true);
+            string key = name["Thumbnail_".Length..];
+            coverIndex.TryAdd(key, (assetFilePath, info.PathId, name));
         }
     }
 
@@ -123,71 +136,93 @@ public static class PastelParadeScanner
         return null;
     }
 
-    private static void ScanScoreFile(
+    private static void ScanFile(
         string filePath,
         bool isBundle,
+        bool scanThumbnails,
         Dictionary<string, (string FilePath, long PathId, string Name)> coverIndex,
-        List<StageChartEntry> output,
+        List<(string AssetName, string SourceFile, string Text)> output,
         HashSet<string> seen)
     {
         var am = new AssetsManager();
         try
         {
-            AssetsFileInstance afile;
+            string sourceFile = Path.GetFileName(filePath);
             if (isBundle)
             {
                 var bun = am.LoadBundleFile(filePath, unpackIfPacked: false);
-                afile = am.LoadAssetsFileFromBundle(bun, 0, loadDeps: false);
+                var dirs = bun.file.BlockAndDirInfo?.DirectoryInfos;
+                if (dirs == null || dirs.Count == 0) return;
+                for (int i = 0; i < dirs.Count; i++)
+                {
+                    string entryName = dirs[i].Name ?? string.Empty;
+                    if (entryName.EndsWith(".resS", StringComparison.OrdinalIgnoreCase) ||
+                        entryName.EndsWith(".resource", StringComparison.OrdinalIgnoreCase) ||
+                        entryName.EndsWith(".info", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var afile = am.LoadAssetsFileFromBundle(bun, i, loadDeps: false);
+                    if (afile?.file == null) continue;
+                    ScanTextAssets(am, afile, sourceFile, output, seen);
+                }
             }
             else
             {
-                afile = am.LoadAssetsFile(filePath, loadDeps: false);
-            }
-
-            foreach (var info in afile.file.GetAssetsOfType(AssetClassID.TextAsset))
-            {
-                string? name = null;
-                byte[]? bytes = null;
-                try
-                {
-                    var bf = am.GetBaseField(afile, info);
-                    if (bf != null)
-                    {
-                        name = bf["m_Name"].AsString;
-                        bytes = bf["m_Script"].AsByteArray;
-                    }
-                }
-                catch { }
-
-                if (bytes == null && !TryReadTextAssetDirect(afile.file, info, out name, out bytes))
-                    continue;
-                if (bytes == null || bytes.Length < 16 || bytes.Length > 512 * 1024)
-                    continue;
-
-                string text = Encoding.UTF8.GetString(bytes);
-                string assetName = string.IsNullOrWhiteSpace(name) ? $"score_{info.PathId}" : name;
-                if (!MornBeatScoreParser.LooksLikeMornBeatScore(assetName, text))
-                    continue;
-
-                string key = $"{assetName}@{Path.GetFileName(filePath)}";
-                if (!seen.Add(key)) continue;
-
-                var cover = MatchCover(assetName, coverIndex);
-                output.Add(new StageChartEntry(
-                    assetName,
-                    assetName,
-                    Path.GetFileName(filePath),
-                    120.0,
-                    text,
-                    cover?.FilePath,
-                    cover?.PathId,
-                    cover?.Name));
+                var afile = am.LoadAssetsFile(filePath, loadDeps: false);
+                if (afile?.file == null) return;
+                if (scanThumbnails)
+                    ScanThumbnailTextures(afile.file, filePath, coverIndex);
+                ScanTextAssets(am, afile, sourceFile, output, seen);
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[PastelParadeScanner] Failed to scan '{filePath}': {ex.Message}");
+        }
         finally
         {
             am.UnloadAll(true);
+        }
+    }
+
+    private static void ScanTextAssets(
+        AssetsManager am,
+        AssetsFileInstance afile,
+        string sourceFile,
+        List<(string AssetName, string SourceFile, string Text)> output,
+        HashSet<string> seen)
+    {
+        foreach (var info in afile.file.GetAssetsOfType(AssetClassID.TextAsset))
+        {
+            string? name = null;
+            byte[]? bytes = null;
+            try
+            {
+                var bf = am.GetBaseField(afile, info);
+                if (bf != null)
+                {
+                    name = bf["m_Name"].AsString;
+                    bytes = bf["m_Script"].AsByteArray;
+                }
+            }
+            catch
+            {
+                // Unity 6 TypeTree 미포함 시 직접 바이너리 리더로 폴백
+            }
+
+            if (bytes == null && !TryReadTextAssetDirect(afile.file, info, out name, out bytes))
+                continue;
+            if (bytes == null || bytes.Length < 16 || bytes.Length > 512 * 1024)
+                continue;
+
+            string text = Encoding.UTF8.GetString(bytes);
+            string assetName = string.IsNullOrWhiteSpace(name) ? $"score_{info.PathId}" : name;
+            if (!MornBeatScoreParser.LooksLikeMornBeatScore(assetName, text))
+                continue;
+
+            string key = $"{assetName}@{sourceFile}";
+            if (!seen.Add(key)) continue;
+
+            output.Add((assetName, sourceFile, text));
         }
     }
 
@@ -214,12 +249,15 @@ public static class PastelParadeScanner
                     if (raw != null && raw.Length > 0 && tex.m_Width > 0 && tex.m_Height > 0)
                     {
                         byte[] bgra = tex.DecodeTextureRaw(raw, useBgra: true);
-                        if (bgra != null && bgra.Length > 0)
-                            return FlipVertical(tex.m_Width, tex.m_Height, bgra);
+                        if (bgra != null && IsValidDecodedTexture(tex.m_Width, tex.m_Height, bgra.Length))
+                            return FlipVerticalInPlace(tex.m_Width, tex.m_Height, bgra);
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // Unity 6 TypeTree 미포함 시 직접 바이너리 리더로 폴백
+            }
 
             // 2. Unity 6 TypeTree 미포함 .assets 직접 Texture2D 바이너리 디코딩
             if (TryReadUnity6Texture2D(afile.file, info, entry.CoverAssetFile, out int width, out int height, out int format, out byte[]? rawBytes) &&
@@ -232,11 +270,14 @@ public static class PastelParadeScanner
                     m_TextureFormat = format
                 };
                 byte[]? bgra = tex.DecodeTextureRaw(rawBytes, useBgra: true);
-                if (bgra != null && bgra.Length > 0)
-                    return FlipVertical(width, height, bgra);
+                if (bgra != null && IsValidDecodedTexture(width, height, bgra.Length))
+                    return FlipVerticalInPlace(width, height, bgra);
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[PastelParadeScanner] Failed to load cover '{entry.CoverName}' from '{entry.CoverAssetFile}': {ex.Message}");
+        }
         finally
         {
             am.UnloadAll(true);
@@ -244,18 +285,19 @@ public static class PastelParadeScanner
         return null;
     }
 
-    private static (int Width, int Height, byte[] Bgra) FlipVertical(int w, int h, byte[] bgra)
+    private static (int Width, int Height, byte[] Bgra) FlipVerticalInPlace(int w, int h, byte[] bgra)
     {
-        byte[] flipped = new byte[bgra.Length];
         int stride = w * 4;
-        for (int y = 0; y < h; y++)
+        byte[] temp = new byte[stride];
+        for (int top = 0, bottom = h - 1; top < bottom; top++, bottom--)
         {
-            int srcOffset = (h - 1 - y) * stride;
-            int dstOffset = y * stride;
-            if (srcOffset + stride <= bgra.Length && dstOffset + stride <= flipped.Length)
-                Buffer.BlockCopy(bgra, srcOffset, flipped, dstOffset, stride);
+            int topOffset = top * stride;
+            int bottomOffset = bottom * stride;
+            Buffer.BlockCopy(bgra, topOffset, temp, 0, stride);
+            Buffer.BlockCopy(bgra, bottomOffset, bgra, topOffset, stride);
+            Buffer.BlockCopy(temp, 0, bgra, bottomOffset, stride);
         }
-        return (w, h, flipped);
+        return (w, h, bgra);
     }
 
     private static bool TryReadUnity6Texture2D(
@@ -272,11 +314,14 @@ public static class PastelParadeScanner
         try
         {
             var r = file.Reader;
-            r.Position = info.GetAbsoluteByteOffset(file);
+            long streamLength = r.BaseStream.Length;
+            long start = info.GetAbsoluteByteOffset(file);
+            if (start < 0 || start > streamLength - 4) return false;
+            r.Position = start;
 
             // m_Name
             int nameLen = r.ReadInt32();
-            if (nameLen < 0 || nameLen > 4096) return false;
+            if (nameLen < 0 || nameLen > 4096 || nameLen > streamLength - r.Position) return false;
             r.Position += nameLen;
             r.Align();
 
@@ -303,7 +348,7 @@ public static class PastelParadeScanner
 
             // m_MipmapLimitGroupName (string)
             int grpLen = r.ReadInt32();
-            if (grpLen < 0 || grpLen > 1024) return false;
+            if (grpLen < 0 || grpLen > 1024 || grpLen > streamLength - r.Position) return false;
             r.Position += grpLen;
             r.Align();
 
@@ -325,13 +370,13 @@ public static class PastelParadeScanner
 
             // m_PlatformBlob (byte[])
             int blobLen = r.ReadInt32();
-            if (blobLen < 0 || blobLen > 64 * 1024 * 1024) return false;
+            if (blobLen < 0 || blobLen > 64 * 1024 * 1024 || blobLen > streamLength - r.Position) return false;
             r.Position += blobLen;
             r.Align();
 
             // image data (byte[])
             int imgLen = r.ReadInt32();
-            if (!IsValidInlineImageLength(imgLen, r.BaseStream.Length - r.Position)) return false;
+            if (!IsValidInlineImageLength(imgLen, streamLength - r.Position)) return false;
             if (imgLen > 0)
             {
                 rawBytes = r.ReadBytes(imgLen);
@@ -343,12 +388,13 @@ public static class PastelParadeScanner
             ulong streamOffset = r.ReadUInt64();
             uint streamSize = r.ReadUInt32();
             int pathLen = r.ReadInt32();
-            if (pathLen <= 0 || pathLen > 1024 || streamSize == 0 || streamSize > MaxResourceBytes) return false;
-            long pathRemaining = r.BaseStream.Length - r.Position;
-            if (pathLen > pathRemaining) return false;
-            string streamPath = Encoding.UTF8.GetString(r.ReadBytes(pathLen));
+            if (pathLen <= 0 || pathLen > 1024 || pathLen > streamLength - r.Position) return false;
+            if (streamSize == 0 || streamSize > MaxResourceBytes) return false;
+            byte[] pathBytes = r.ReadBytes(pathLen);
+            if (pathBytes.Length != pathLen) return false;
+            string streamPath = Encoding.UTF8.GetString(pathBytes);
 
-            string resSPath = Path.Combine(Path.GetDirectoryName(assetFilePath)!, Path.GetFileName(streamPath));
+            string resSPath = Path.Combine(Path.GetDirectoryName(assetFilePath) ?? string.Empty, Path.GetFileName(streamPath));
             if (!File.Exists(resSPath)) return false;
 
             using var fs = File.OpenRead(resSPath);
@@ -359,8 +405,9 @@ public static class PastelParadeScanner
             fs.ReadExactly(rawBytes);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Trace.WriteLine($"[PastelParadeScanner] Unity 6 Texture2D read failed (Unity={file.Metadata?.UnityVersion}): {ex.Message}");
             return false;
         }
     }
@@ -372,18 +419,25 @@ public static class PastelParadeScanner
         try
         {
             var reader = file.Reader;
-            reader.Position = info.GetAbsoluteByteOffset(file);
+            long streamLength = reader.BaseStream.Length;
+            long start = info.GetAbsoluteByteOffset(file);
+            if (start < 0 || start > streamLength - 4) return false;
+            reader.Position = start;
             int nameLen = reader.ReadInt32();
-            if (nameLen < 0 || nameLen > 4096) return false;
-            name = Encoding.UTF8.GetString(reader.ReadBytes(nameLen));
+            if (nameLen < 0 || nameLen > 4096 || nameLen > streamLength - reader.Position) return false;
+            byte[] nameBytes = reader.ReadBytes(nameLen);
+            if (nameBytes.Length != nameLen) return false;
+            name = Encoding.UTF8.GetString(nameBytes);
             reader.Align();
+            if (streamLength - reader.Position < 4) return false;
             int scriptLen = reader.ReadInt32();
-            if (scriptLen < 0 || scriptLen > 4 * 1024 * 1024) return false;
+            if (scriptLen < 0 || scriptLen > 4 * 1024 * 1024 || scriptLen > streamLength - reader.Position) return false;
             bytes = reader.ReadBytes(scriptLen);
-            return true;
+            return bytes.Length == scriptLen;
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Trace.WriteLine($"[PastelParadeScanner] Direct TextAsset read failed (Unity={file.Metadata?.UnityVersion}): {ex.Message}");
             return false;
         }
     }

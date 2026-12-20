@@ -73,4 +73,36 @@ public sealed class BmsExportRulesTests
         used.Add("score.txt");
         Assert.Equal("Score (2).txt", FileNameSanitizer.MakeUniqueFileName("Score", ".txt", used));
     }
+
+    [Fact]
+    public void Sanitize_DoesNotSplitSurrogatePairAtMaxLength()
+    {
+        // 119개의 'a' + 이모지(UTF-16 2코드 유닛) = 121 -> 120에서 자르면 상위 서로게이트가 깨지므로 119로 유지
+        string input = new string('a', 119) + "\U0001F3B5";
+        string sanitized = FileNameSanitizer.Sanitize(input);
+        Assert.Equal(119, sanitized.Length);
+        Assert.False(char.IsHighSurrogate(sanitized[^1]));
+    }
+
+    [Fact]
+    public void Export_StripsLineBreaksFromTitleHeader()
+    {
+        var chart = MornBeatScoreParser.Parse("id", "Stage\r\n#BPM 999", "00001000\n00001000\n00001000\n00001000", 120.0);
+        string bms = BmsExporter.ToBms(chart);
+        Assert.Contains("#TITLE Stage  #BPM 999", bms);
+        Assert.DoesNotContain("\n#BPM 999", bms);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void EventGrid_HandlesNonFiniteBeatsWithoutOverflow(double beat)
+    {
+        var grid = new BmsEventGrid();
+        Assert.True(grid.PlaceTap(beat, "11", "01"));
+        var sb = new System.Text.StringBuilder();
+        grid.AppendLines(sb);
+        Assert.Contains("#00011:01", sb.ToString());
+    }
 }

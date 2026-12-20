@@ -40,4 +40,17 @@ public sealed class ResourceGuardTests
     {
         Assert.Equal(expected, PastelParadeScanner.IsValidStreamSlice(offset, size, fileLength));
     }
+
+    [Theory]
+    [InlineData(1600, 900, 1600 * 900 * 4, true)]
+    [InlineData(8192, 8192, 8192 * 8192 * 4, true)]     // 256MB (512MB 상한 이내)
+    [InlineData(0, 100, 0, false)]                      // 너비 0
+    [InlineData(100, -1, 400, false)]                   // 음수 높이
+    [InlineData(16385, 1, 16385 * 4, false)]            // 해상도 상한 초과
+    [InlineData(16384, 16384, int.MaxValue, false)]     // 1GB (512MB 상한 초과)
+    [InlineData(100, 100, 100 * 100 * 4 - 1, false)]    // 버퍼 길이 부족
+    public void DecodedTexture(int width, int height, int byteLength, bool expected)
+    {
+        Assert.Equal(expected, PastelParadeScanner.IsValidDecodedTexture(width, height, byteLength));
+    }
 }

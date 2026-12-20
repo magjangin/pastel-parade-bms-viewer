@@ -26,5 +26,6 @@ A standalone BMS viewer & exporter for **Pastel☆Parade**.
 ## Build & Run
 ```powershell
 dotnet build PastelParadeBmsViewer.csproj -c Release
+dotnet test PastelParadeBmsViewer.Tests\PastelParadeBmsViewer.Tests.csproj -c Release
 dotnet run --project PastelParadeBmsViewer.csproj -c Release
 ```

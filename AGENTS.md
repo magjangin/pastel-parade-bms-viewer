@@ -9,6 +9,7 @@
 
 ```powershell
 dotnet build "H:\source\repos\pastel-parade-bms-viewer\PastelParadeBmsViewer.csproj" -c Release
+dotnet test "H:\source\repos\pastel-parade-bms-viewer\PastelParadeBmsViewer.Tests\PastelParadeBmsViewer.Tests.csproj" -c Release
 dotnet run --project "H:\source\repos\pastel-parade-bms-viewer\PastelParadeBmsViewer.csproj" -c Release
 dotnet "H:\source\repos\pastel-parade-bms-viewer\bin\Release\net10.0\PastelParadeBmsViewer.dll" --verify "H:\steam\steamapps\common\PastelParade"
 ```

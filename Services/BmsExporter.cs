@@ -20,7 +20,8 @@ public static class BmsExporter
         var sb = new StringBuilder();
         sb.AppendLine("*---------------------- HEADER FIELD");
         sb.AppendLine("#PLAYER 1");
-        sb.AppendLine($"#TITLE {chart.Name}");
+        string safeTitle = chart.Name.Replace("\r", " ").Replace("\n", " ");
+        sb.AppendLine($"#TITLE {safeTitle}");
         sb.AppendLine("#SUBTITLE PastelParade");
         sb.AppendLine($"#BPM {chart.InitialBpm.ToString("0.###", CultureInfo.InvariantCulture)}");
         sb.AppendLine("#BMSEDITER_PROFILE pastel_parade");
