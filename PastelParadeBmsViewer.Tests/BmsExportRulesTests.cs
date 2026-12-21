@@ -105,4 +105,12 @@ public sealed class BmsExportRulesTests
         grid.AppendLines(sb);
         Assert.Contains("#00011:01", sb.ToString());
     }
+
+    [Fact]
+    public void EventGrid_RejectsOverflowingBeatWithoutException()
+    {
+        var grid = new BmsEventGrid();
+        Assert.False(grid.PlaceTap(1e18, "11", "01"));
+        Assert.Equal(1, grid.MergedCount);
+    }
 }

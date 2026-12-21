@@ -151,7 +151,7 @@ public static class PastelParadeScanner
             if (isBundle)
             {
                 var bun = am.LoadBundleFile(filePath, unpackIfPacked: false);
-                var dirs = bun.file.BlockAndDirInfo?.DirectoryInfos;
+                var dirs = bun?.file?.BlockAndDirInfo?.DirectoryInfos;
                 if (dirs == null || dirs.Count == 0) return;
                 for (int i = 0; i < dirs.Count; i++)
                 {
@@ -191,22 +191,26 @@ public static class PastelParadeScanner
         List<(string AssetName, string SourceFile, string Text)> output,
         HashSet<string> seen)
     {
+        bool hasTypeTree = afile.file.Metadata?.TypeTreeEnabled == true;
         foreach (var info in afile.file.GetAssetsOfType(AssetClassID.TextAsset))
         {
             string? name = null;
             byte[]? bytes = null;
-            try
+            if (hasTypeTree)
             {
-                var bf = am.GetBaseField(afile, info);
-                if (bf != null)
+                try
                 {
-                    name = bf["m_Name"].AsString;
-                    bytes = bf["m_Script"].AsByteArray;
+                    var bf = am.GetBaseField(afile, info);
+                    if (bf != null)
+                    {
+                        name = bf["m_Name"].AsString;
+                        bytes = bf["m_Script"].AsByteArray;
+                    }
                 }
-            }
-            catch
-            {
-                // Unity 6 TypeTree 미포함 시 직접 바이너리 리더로 폴백
+                catch
+                {
+                    // TypeTree 파싱 실패 시 직접 바이너리 리더로 폴백
+                }
             }
 
             if (bytes == null && !TryReadTextAssetDirect(afile.file, info, out name, out bytes))
@@ -235,28 +239,32 @@ public static class PastelParadeScanner
         try
         {
             var afile = am.LoadAssetsFile(entry.CoverAssetFile, loadDeps: false);
+            if (afile?.file == null) return null;
             var info = afile.file.GetAssetInfo(entry.CoverPathId.Value);
             if (info == null) return null;
 
-            // 1. TypeTree가 있는 경우 AssetsTools 표준 경로
-            try
+            // 1. TypeTree가 있는 경우에만 AssetsTools 표준 경로 시도 (Unity 6 무TypeTree 시 불필요한 예외 회피)
+            if (afile.file.Metadata?.TypeTreeEnabled == true)
             {
-                var bf = am.GetBaseField(afile, info);
-                if (bf != null)
+                try
                 {
-                    var tex = TextureFile.ReadTextureFile(bf);
-                    byte[] raw = tex.FillPictureData(afile);
-                    if (raw != null && raw.Length > 0 && tex.m_Width > 0 && tex.m_Height > 0)
+                    var bf = am.GetBaseField(afile, info);
+                    if (bf != null)
                     {
-                        byte[] bgra = tex.DecodeTextureRaw(raw, useBgra: true);
-                        if (bgra != null && IsValidDecodedTexture(tex.m_Width, tex.m_Height, bgra.Length))
-                            return FlipVerticalInPlace(tex.m_Width, tex.m_Height, bgra);
+                        var tex = TextureFile.ReadTextureFile(bf);
+                        byte[] raw = tex.FillPictureData(afile);
+                        if (raw != null && raw.Length > 0 && tex.m_Width > 0 && tex.m_Height > 0)
+                        {
+                            byte[] bgra = tex.DecodeTextureRaw(raw, useBgra: true);
+                            if (bgra != null && IsValidDecodedTexture(tex.m_Width, tex.m_Height, bgra.Length))
+                                return FlipVerticalInPlace(tex.m_Width, tex.m_Height, bgra);
+                        }
                     }
                 }
-            }
-            catch
-            {
-                // Unity 6 TypeTree 미포함 시 직접 바이너리 리더로 폴백
+                catch
+                {
+                    // TypeTree 파싱 실패 시 직접 바이너리 리더로 폴백
+                }
             }
 
             // 2. Unity 6 TypeTree 미포함 .assets 직접 Texture2D 바이너리 디코딩
@@ -362,9 +370,11 @@ public static class PastelParadeScanner
             r.ReadInt32();
 
             // GLTextureSettings (24 bytes: 6 * 4B)
+            if (streamLength - r.Position < 24) return false;
             r.Position += 24;
 
             // m_LightmapFormat(4), m_ColorSpace(4)
+            if (streamLength - r.Position < 12) return false;
             r.ReadInt32();
             r.ReadInt32();
 
@@ -385,6 +395,7 @@ public static class PastelParadeScanner
             r.Align();
 
             // StreamingInfo m_StreamData: offset(ulong), size(uint), path(string)
+            if (streamLength - r.Position < 16) return false;
             ulong streamOffset = r.ReadUInt64();
             uint streamSize = r.ReadUInt32();
             int pathLen = r.ReadInt32();
@@ -393,8 +404,10 @@ public static class PastelParadeScanner
             byte[] pathBytes = r.ReadBytes(pathLen);
             if (pathBytes.Length != pathLen) return false;
             string streamPath = Encoding.UTF8.GetString(pathBytes);
+            string streamFileName = Path.GetFileName(streamPath);
+            if (string.IsNullOrEmpty(streamFileName) || streamFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
 
-            string resSPath = Path.Combine(Path.GetDirectoryName(assetFilePath) ?? string.Empty, Path.GetFileName(streamPath));
+            string resSPath = Path.Combine(Path.GetDirectoryName(assetFilePath) ?? string.Empty, streamFileName);
             if (!File.Exists(resSPath)) return false;
 
             using var fs = File.OpenRead(resSPath);

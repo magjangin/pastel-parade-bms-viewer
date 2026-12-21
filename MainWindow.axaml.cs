@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private int _scanGeneration;
     private int _chartLoadGeneration;
     private bool _exportBusy;
+    private bool _isClosed;
 
     public MainWindow()
     {
@@ -60,14 +61,14 @@ public partial class MainWindow : Window
         try
         {
             var charts = await Task.Run(() => PastelParadeScanner.ScanCharts(root));
-            if (scanGen != _scanGeneration) return;
+            if (scanGen != _scanGeneration || _isClosed) return;
             _allCharts = charts.ToList();
             ApplyFilter();
             StatusText.Text = $"{_allCharts.Count}개 채보 발견";
         }
         catch (Exception ex)
         {
-            if (scanGen == _scanGeneration)
+            if (scanGen == _scanGeneration && !_isClosed)
                 StatusText.Text = $"스캔 실패: {ex.Message}";
         }
     }
@@ -114,7 +115,7 @@ public partial class MainWindow : Window
                 return (parsed, export);
             });
             await Task.WhenAll(coverTask, parseTask);
-            if (generation != _chartLoadGeneration) return; // 그 사이 다른 채보가 선택됨
+            if (generation != _chartLoadGeneration || _isClosed) return; // 그 사이 다른 채보가 선택되거나 창이 닫힘
 
             if (coverTask.Result is { } c)
             {
@@ -123,22 +124,30 @@ public partial class MainWindow : Window
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Unpremul);
-                using (var fb = wb.Lock())
+                try
                 {
-                    int stride = c.Width * 4;
-                    if (fb.RowBytes == stride)
+                    using (var fb = wb.Lock())
                     {
-                        Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, fb.RowBytes * c.Height));
+                        int stride = c.Width * 4;
+                        if (fb.RowBytes == stride)
+                        {
+                            Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, fb.RowBytes * c.Height));
+                        }
+                        else
+                        {
+                            int copyBytes = Math.Min(stride, fb.RowBytes);
+                            for (int y = 0; y < c.Height; y++)
+                                Marshal.Copy(c.Bgra, y * stride, fb.Address + y * fb.RowBytes, copyBytes);
+                        }
                     }
-                    else
-                    {
-                        int copyBytes = Math.Min(stride, fb.RowBytes);
-                        for (int y = 0; y < c.Height; y++)
-                            Marshal.Copy(c.Bgra, y * stride, fb.Address + y * fb.RowBytes, copyBytes);
-                    }
+                    SetCoverBitmap(wb);
+                    NoCoverText.IsVisible = false;
                 }
-                SetCoverBitmap(wb);
-                NoCoverText.IsVisible = false;
+                catch
+                {
+                    wb.Dispose();
+                    throw;
+                }
             }
 
             var (parsed, export) = parseTask.Result;
@@ -155,7 +164,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (generation == _chartLoadGeneration)
+            if (generation == _chartLoadGeneration && !_isClosed)
                 StatusText.Text = $"파싱 실패: {ex.Message}";
         }
     }
@@ -180,11 +189,13 @@ public partial class MainWindow : Window
             if (stream.CanSeek) stream.SetLength(0);
             await using var writer = new StreamWriter(stream, Utf8NoBom);
             await writer.WriteAsync(bms);
-            StatusText.Text = WithWarning($"저장됨: {file.Name}", warning);
+            if (!_isClosed)
+                StatusText.Text = WithWarning($"저장됨: {file.Name}", warning);
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"저장 실패: {ex.Message}";
+            if (!_isClosed)
+                StatusText.Text = $"저장 실패: {ex.Message}";
         }
         finally
         {
@@ -200,11 +211,13 @@ public partial class MainWindow : Window
         try
         {
             await Clipboard.SetTextAsync(bms);
-            StatusText.Text = "BMS 텍스트를 클립보드에 복사했습니다.";
+            if (!_isClosed)
+                StatusText.Text = "BMS 텍스트를 클립보드에 복사했습니다.";
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"복사 실패: {ex.Message}";
+            if (!_isClosed)
+                StatusText.Text = $"복사 실패: {ex.Message}";
         }
         finally
         {
@@ -230,11 +243,13 @@ public partial class MainWindow : Window
             if (stream.CanSeek) stream.SetLength(0);
             await using var writer = new StreamWriter(stream, Utf8NoBom);
             await writer.WriteAsync(entry.RawScoreText);
-            StatusText.Text = $"저장됨: {file.Name}";
+            if (!_isClosed)
+                StatusText.Text = $"저장됨: {file.Name}";
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"저장 실패: {ex.Message}";
+            if (!_isClosed)
+                StatusText.Text = $"저장 실패: {ex.Message}";
         }
         finally
         {
@@ -279,11 +294,13 @@ public partial class MainWindow : Window
                 await using var fs = File.Create(Path.Combine(outDir, "cover.png"));
                 coverBmp.Save(fs, new PngBitmapEncoderOptions());
             }
-            StatusText.Text = WithWarning($"추출 완료: {outDir} (커버 {(coverBmp != null ? "O" : "X")})", warning);
+            if (!_isClosed)
+                StatusText.Text = WithWarning($"추출 완료: {outDir} (커버 {(coverBmp != null ? "O" : "X")})", warning);
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"추출 실패: {ex.Message}";
+            if (!_isClosed)
+                StatusText.Text = $"추출 실패: {ex.Message}";
         }
         finally
         {
@@ -313,6 +330,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _isClosed = true;
+        _scanGeneration++;
+        _chartLoadGeneration++;
         SetCoverBitmap(null);
         base.OnClosed(e);
     }
