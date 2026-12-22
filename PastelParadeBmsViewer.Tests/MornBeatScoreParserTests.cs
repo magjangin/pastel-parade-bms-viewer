@@ -34,4 +34,16 @@ public sealed class MornBeatScoreParserTests
         Assert.Contains("#BPM 130", bms);
         Assert.Contains("#WAV", bms);
     }
+
+    [Theory]
+    [InlineData("Score_4-2", "0\n0\n0\n506\n003\n040\n0\n506\n", true)]
+    [InlineData("Score_1-4", "[46K][4][56]0[46][4][56]0\n[Y47][5][Y5][5]\n", true)]
+    [InlineData("Score_Parade", "0\n[PC]\n0\nC\n0\nC\n0\nC\n0\n[PC]\n", true)]
+    [InlineData("_Score_2-4Y", "100000 200000  300000 400000    000000 000000  100000 200000    100000 200000  300000 400000\n", true)]
+    [InlineData("StageNames", "0\n0\n0\n506\n003\n040\n0\n506\n", false)]
+    [InlineData("Score_Table", "title: 점수표\n합계 = 100점!\n(비고)\n", false)]
+    public void LooksLikeMornBeatScore_AcceptsNamedScoresWithShortOrLongMeasures(string name, string text, bool expected)
+    {
+        Assert.Equal(expected, MornBeatScoreParser.LooksLikeMornBeatScore(name, text));
+    }
 }

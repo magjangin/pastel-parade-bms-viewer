@@ -39,9 +39,9 @@ public sealed class BmsExportRulesTests
     }
 
     [Fact]
-    public void Export_ReportsSimultaneousEventsMappedToSameChannel()
+    public void Export_KeepsSimultaneousEventsMappedToSameChannel()
     {
-        // [12]: 1, 2 모두 11번 채널 → 하나는 합쳐짐(경고), [1f]: 11/18로 나뉘어 둘 다 출력
+        // [12]: 1, 2 모두 11번 채널 → 두 번째를 1/768마디 옆 칸에 출력, [1f]: 11/18로 나뉘어 둘 다 제자리
         const string score = """
             0000[12]000
             0000[1f]000
@@ -50,8 +50,9 @@ public sealed class BmsExportRulesTests
             """;
         var result = BmsExporter.Export(MornBeatScoreParser.Parse("s", "s", score));
 
-        Assert.Equal(1, result.MergedNotes);
-        Assert.Contains("1개 노트가 겹쳐 합쳐졌습니다", result.WarningText);
+        Assert.Equal(0, result.MergedNotes);
+        string line = Assert.Single(result.Text.Split('\n'), l => l.StartsWith("#00011:", StringComparison.Ordinal)).Trim();
+        Assert.Contains("0102", line);
         Assert.Contains("#00118:", result.Text);
         Assert.DoesNotContain("#BMSEDITER_OFFSET", result.Text);
     }
@@ -104,6 +105,16 @@ public sealed class BmsExportRulesTests
         var sb = new System.Text.StringBuilder();
         grid.AppendLines(sb);
         Assert.Contains("#00011:01", sb.ToString());
+    }
+
+    [Fact]
+    public void EventGrid_ReportsNotesThatDoNotFitEvenInNeighborSlots()
+    {
+        var grid = new BmsEventGrid();
+        foreach (var code in new[] { "01", "02", "03", "04", "05", "06", "07" })
+            Assert.True(grid.PlaceTap(0.25, "11", code));
+        Assert.False(grid.PlaceTap(0.25, "11", "08"));
+        Assert.Equal(1, grid.MergedCount);
     }
 
     [Fact]

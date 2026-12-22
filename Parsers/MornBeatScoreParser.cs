@@ -28,6 +28,15 @@ public static partial class MornBeatScoreParser
         if (trimmed.StartsWith('{') || trimmed.StartsWith('<') || trimmed.StartsWith("Shader ", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        // 게임 채보의 이름은 모두 Score_/_Score_로 시작한다. 마디 한 줄이 "0"이나 "[46]"처럼 짧거나
+        // 48칸처럼 길 수도 있으므로, 이름이 맞으면 줄 모양은 표기 문자만 확인한다.
+        if (name.TrimStart('_').StartsWith("Score_", StringComparison.OrdinalIgnoreCase))
+        {
+            var lines = text.Split('\n').Select(l => StripComment(l).Trim())
+                .Where(l => l.Length > 0 && !IsMetadataLine(l)).ToList();
+            return lines.Count > 0 && lines.All(l => l.All(c => char.IsControl(c) || IsScoreChar(c)));
+        }
+
         int scoreLines = 0;
         int totalLines = 0;
         int zeroCount = 0;
@@ -37,7 +46,7 @@ public static partial class MornBeatScoreParser
             if (line.Length == 0) continue;
             totalLines++;
             if (line.Length >= 4 && line.Length <= 80 &&
-                line.All(c => char.IsLetterOrDigit(c) || c is '-' or '[' or ']' or '_' or '.' or ' ' or ',' or '/'))
+                line.All(IsScoreChar))
             {
                 int z = line.Count(c => c is '0' or '-');
                 if (z >= 2)
@@ -49,6 +58,9 @@ public static partial class MornBeatScoreParser
         }
         return scoreLines >= 4 && scoreLines * 2 >= totalLines && zeroCount >= 16;
     }
+
+    private static bool IsScoreChar(char c) =>
+        char.IsLetterOrDigit(c) || c is '-' or '[' or ']' or '_' or '.' or ' ' or '\t' or '|' or ',' or '/' or '\uFEFF';
 
     public static ParsedChart Parse(string id, string name, string rawText, double defaultBpm = 120.0)
     {
@@ -80,7 +92,7 @@ public static partial class MornBeatScoreParser
                 double frac = (double)i / tokens.Count;
                 foreach (char ch in tok)
                 {
-                    if (ch is '0' or '-' or '.' or '_' or ' ' or ',' or '/')
+                    if (char.IsControl(ch) || ch is '0' or '-' or '.' or '_' or ' ' or ',' or '/' or '\uFEFF')
                         continue;
                     string chCode = MapCharToChannel(ch);
                     notes.Add(new ParsedNote(measure, frac, measure + frac, ch, chCode));
