@@ -5,6 +5,7 @@
 **Pastel☆Parade** 전용 독립 BMS 뷰어 & 추출기입니다.
 
 ## 주요 기능
+- 곡 목록: 게임 화면처럼 맨 왼쪽에 자켓이 보이고 스테이지·노래 제목(한국어)으로 보여 주며, 제목·파일로 검색됩니다.
 - `PastelParade_Data\sharedassets*.assets` 등에서 **75개** 공식 `MornBeatScore` 스테이지 채보 스캔
 - `sharedassets1.assets`의 `Thumbnail_*` (`1600×900`) 공식 스테이지 커버 이미지 디코딩·미리보기 지원
 - 마디 텍스트(`0` 빈 틱, `[1f]` 동시 이벤트) 파싱 및 `#BMSEDITER_PROFILE pastel_parade` 규격 `.bms` 변환

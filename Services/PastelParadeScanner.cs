@@ -62,6 +62,7 @@ public static class PastelParadeScanner
         }
 
         // 2. 전체 커버 인덱스가 모인 뒤 일괄 매칭 (파일 순서와 무관하게 동일 결과 보장)
+        var titles = PastelParadeTitles.Load(dataDir);
         var results = new List<StageChartEntry>(rawCharts.Count);
         foreach (var (assetName, sourceFile, text) in rawCharts)
         {
@@ -74,7 +75,11 @@ public static class PastelParadeScanner
                 text,
                 cover?.FilePath,
                 cover?.PathId,
-                cover?.Name));
+                cover?.Name)
+            {
+                GameTitle = titles.Stage(assetName),
+                MusicTitle = titles.Music(assetName),
+            });
         }
 
         results.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));

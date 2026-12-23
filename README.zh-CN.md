@@ -7,6 +7,7 @@
 **Pastel☆Parade** 专用的独立 BMS 查看器与导出工具。
 
 ## 主要功能
+- 曲目列表：像游戏里一样在最左侧显示封面，并显示关卡名和曲名；可按标题或文件搜索。
 - 从 `PastelParade_Data\sharedassets*.assets` 等文件扫描 **75 个**官方 `MornBeatScore` 关卡谱面
 - 支持解码并预览 `sharedassets1.assets` 中的 `Thumbnail_*`（`1600×900`）官方关卡封面图
 - 解析小节文本（`0` 空 tick，`[1f]` 同时事件），并转换为 `#BMSEDITER_PROFILE pastel_parade` 格式的 `.bms`

@@ -7,6 +7,7 @@
 **Pastel☆Parade** 専用のスタンドアロン BMS ビューア & エクスポーターです。
 
 ## 主な機能
+- 曲リスト：ゲーム画面のように左端にジャケットを表示し、ステージ名と曲名で表示します。タイトル・ファイルで検索できます。
 - `PastelParade_Data\sharedassets*.assets` などから **75 個**の公式 `MornBeatScore` ステージ譜面をスキャン
 - `sharedassets1.assets` の `Thumbnail_*`（`1600×900`）公式ステージカバー画像のデコード・プレビューに対応
 - 小節テキスト（`0` 空ティック、`[1f]` 同時イベント）を解析し、`#BMSEDITER_PROFILE pastel_parade` 形式の `.bms` へ変換

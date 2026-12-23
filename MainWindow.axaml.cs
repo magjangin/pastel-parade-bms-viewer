@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Hwa.Jackets;
 using PastelParadeBmsViewer.Models;
 using PastelParadeBmsViewer.Parsers;
 using PastelParadeBmsViewer.Services;
@@ -34,6 +35,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var jackets = new JacketLoader("pastel-parade"); // 곡 목록의 자켓을 읽는다.
+        Closed += (_, _) => jackets.Dispose();
         InitGuide();
         PathBox.Text = PastelParadeScanner.DefaultGamePath;
         _ = ScanAsync();
@@ -83,8 +86,12 @@ public partial class MainWindow : Window
             ? _allCharts
             : _allCharts.Where(c =>
                 c.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.SourceFile.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-        ChartList.ItemsSource = _filteredCharts.Select(c => $"{c.Name}  [{c.SourceFile}]").ToList();
+                c.SourceFile.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                c.GameTitle?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                c.MusicTitle?.Contains(q, StringComparison.OrdinalIgnoreCase) == true).ToList();
+        ChartList.ItemsSource = _filteredCharts.Select(c => c.GameTitle != null
+            ? new SongRow(c.GameTitle, c.MusicTitle, $"{c.Name}  ·  {c.SourceFile}", c.Jacket)
+            : new SongRow(c.Name, null, c.SourceFile, c.Jacket)).ToList();
     }
 
     private async void OnChartSelected(object? sender, SelectionChangedEventArgs e)
@@ -100,7 +107,7 @@ public partial class MainWindow : Window
         UpdateExportButtons();
         SetCoverBitmap(null);
         NoCoverText.IsVisible = true;
-        ChartTitleText.Text = entry.Name;
+        ChartTitleText.Text = string.Join(" - ", new[] { entry.GameTitle, entry.MusicTitle, entry.Name }.Where(x => !string.IsNullOrWhiteSpace(x)));
         ChartInfoText.Text = string.Empty;
         BmsPreviewBox.Text = string.Empty;
         RawPreviewBox.Text = string.Empty;

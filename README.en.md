@@ -7,6 +7,7 @@
 A standalone BMS viewer & exporter for **Pastel☆Parade**.
 
 ## Features
+- Song list: jackets on the left like the in-game list, with stage and song titles; search by title or file
 - Scans **75** official `MornBeatScore` stage charts from `PastelParade_Data\sharedassets*.assets` and other files
 - Decodes and previews the official stage cover art `Thumbnail_*` (`1600×900`) from `sharedassets1.assets`
 - Parses measure text (`0` empty tick, `[1f]` simultaneous events) and converts it to `.bms` in the `#BMSEDITER_PROFILE pastel_parade` format
