@@ -12,6 +12,10 @@ A standalone BMS viewer & exporter for **Pastel☆Parade**.
 - Parses measure text (`0` empty tick, `[1f]` simultaneous events) and converts it to `.bms` in the `#BMSEDITER_PROFILE pastel_parade` format
 - Saves the converted `.bms`, the original `score.txt` and the `cover.png` cover individually, or exports the whole folder
 
+## Tips
+- Pick the game folder with **폴더 찾기…** (Browse) or drop it onto the window.
+- Shortcuts: `Ctrl+F` search, `Ctrl+E` extract to a folder, `Ctrl+S` export `.bms`, `F5` rescan
+
 ## BMS Output Rules
 - Channels: `11` (main/left action), `14` (sub/right action), `18` (effect/end marker), other characters `12`. Each character used gets its own `#WAVxx action_<char>.wav`.
 - Audio offset: `MornBeatScore` has no audio anchor, so `#BMSEDITER_OFFSET` is not written.
