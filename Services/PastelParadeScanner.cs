@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using AssetsTools.NET;
 using AssetsTools.NET.Extra;
@@ -153,9 +154,10 @@ public static class PastelParadeScanner
         try
         {
             string sourceFile = Path.GetFileName(filePath);
+            using var fs = File.OpenRead(filePath);
             if (isBundle)
             {
-                var bun = am.LoadBundleFile(filePath, unpackIfPacked: false);
+                var bun = am.LoadBundleFile(fs, filePath, unpackIfPacked: false);
                 var dirs = bun?.file?.BlockAndDirInfo?.DirectoryInfos;
                 if (dirs == null || dirs.Count == 0) return;
                 for (int i = 0; i < dirs.Count; i++)
@@ -172,7 +174,7 @@ public static class PastelParadeScanner
             }
             else
             {
-                var afile = am.LoadAssetsFile(filePath, loadDeps: false);
+                var afile = am.LoadAssetsFile(fs, filePath, loadDeps: false);
                 if (afile?.file == null) return;
                 if (scanThumbnails)
                     ScanThumbnailTextures(afile.file, filePath, coverIndex);
@@ -243,7 +245,8 @@ public static class PastelParadeScanner
         var am = new AssetsManager();
         try
         {
-            var afile = am.LoadAssetsFile(entry.CoverAssetFile, loadDeps: false);
+            using var fs = File.OpenRead(entry.CoverAssetFile);
+            var afile = am.LoadAssetsFile(fs, entry.CoverAssetFile, loadDeps: false);
             if (afile?.file == null) return null;
             var info = afile.file.GetAssetInfo(entry.CoverPathId.Value);
             if (info == null) return null;
@@ -257,12 +260,19 @@ public static class PastelParadeScanner
                     if (bf != null)
                     {
                         var tex = TextureFile.ReadTextureFile(bf);
-                        byte[] raw = tex.FillPictureData(afile);
-                        if (raw != null && raw.Length > 0 && tex.m_Width > 0 && tex.m_Height > 0)
+                        if (tex.m_Width > 0 && tex.m_Width <= 16384 &&
+                            tex.m_Height > 0 && tex.m_Height <= 16384 &&
+                            (long)tex.m_Width * tex.m_Height * 4 <= MaxResourceBytes &&
+                            tex.m_StreamData.offset <= long.MaxValue &&
+                            tex.m_StreamData.size <= MaxResourceBytes)
                         {
-                            byte[] bgra = tex.DecodeTextureRaw(raw, useBgra: true);
-                            if (bgra != null && IsValidDecodedTexture(tex.m_Width, tex.m_Height, bgra.Length))
-                                return FlipVerticalInPlace(tex.m_Width, tex.m_Height, bgra);
+                            byte[] raw = tex.FillPictureData(afile);
+                            if (raw != null && raw.Length > 0)
+                            {
+                                byte[] bgra = tex.DecodeTextureRaw(raw, useBgra: true);
+                                if (bgra != null && IsValidDecodedTexture(tex.m_Width, tex.m_Height, bgra.Length))
+                                    return FlipVerticalInPlace(tex.m_Width, tex.m_Height, bgra);
+                            }
                         }
                     }
                 }
@@ -301,14 +311,21 @@ public static class PastelParadeScanner
     private static (int Width, int Height, byte[] Bgra) FlipVerticalInPlace(int w, int h, byte[] bgra)
     {
         int stride = w * 4;
-        byte[] temp = new byte[stride];
-        for (int top = 0, bottom = h - 1; top < bottom; top++, bottom--)
+        byte[] temp = ArrayPool<byte>.Shared.Rent(stride);
+        try
         {
-            int topOffset = top * stride;
-            int bottomOffset = bottom * stride;
-            Buffer.BlockCopy(bgra, topOffset, temp, 0, stride);
-            Buffer.BlockCopy(bgra, bottomOffset, bgra, topOffset, stride);
-            Buffer.BlockCopy(temp, 0, bgra, bottomOffset, stride);
+            for (int top = 0, bottom = h - 1; top < bottom; top++, bottom--)
+            {
+                int topOffset = top * stride;
+                int bottomOffset = bottom * stride;
+                Buffer.BlockCopy(bgra, topOffset, temp, 0, stride);
+                Buffer.BlockCopy(bgra, bottomOffset, bgra, topOffset, stride);
+                Buffer.BlockCopy(temp, 0, bgra, bottomOffset, stride);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(temp);
         }
         return (w, h, bgra);
     }
@@ -350,7 +367,7 @@ public static class PastelParadeScanner
             format = r.ReadInt32();
             int mipCount = r.ReadInt32();
 
-            if (width <= 0 || width > 16384 || height <= 0 || height > 16384)
+            if (width <= 0 || width > 16384 || height <= 0 || height > 16384 || (long)width * height * 4 > MaxResourceBytes)
                 return false;
 
             // m_IsReadable(1), m_IsPreProcessed(1), m_IgnoreMipmapLimit(1), align4
