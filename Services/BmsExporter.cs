@@ -34,7 +34,7 @@ public static class BmsExporter
         int nextWav = 1;
         foreach (char ch in chart.Notes.Select(n => n.ActionChar).Distinct().OrderBy(c => c))
         {
-            string code = nextWav.ToString("X2");
+            string code = nextWav.ToString("X2", CultureInfo.InvariantCulture);
             charToWav[ch] = code;
             sb.AppendLine($"#WAV{code} action_{ch}.wav");
             nextWav++;

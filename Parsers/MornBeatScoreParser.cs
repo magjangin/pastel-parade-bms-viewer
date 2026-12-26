@@ -10,11 +10,11 @@ namespace PastelParadeBmsViewer.Parsers;
 /// </summary>
 public static partial class MornBeatScoreParser
 {
-    [GeneratedRegex(@"bpm\s*[:=]?\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"bpm\s*[:=]?\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BpmRegex();
 
     // 메타데이터 줄: "bpm 150" / "bpm=150" 또는 "title: ..." 처럼 두 글자 이상 영문 키 뒤에 : 또는 = 가 오는 줄
-    [GeneratedRegex(@"^(?:bpm\b|[A-Za-z_]{2,}\s*[:=])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:bpm\b|[A-Za-z_]{2,}\s*[:=])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MetadataLineRegex();
 
     /// <summary>마디 데이터가 아닌 메타데이터 줄인지 (마디로 세지 않는다).</summary>
@@ -64,7 +64,7 @@ public static partial class MornBeatScoreParser
 
     public static ParsedChart Parse(string id, string name, string rawText, double defaultBpm = 120.0)
     {
-        double bpm = defaultBpm;
+        double bpm = double.IsFinite(defaultBpm) && defaultBpm > 0 ? defaultBpm : 120.0;
         var bpmMatch = BpmRegex().Match(rawText);
         if (bpmMatch.Success &&
             double.TryParse(bpmMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedBpm) &&

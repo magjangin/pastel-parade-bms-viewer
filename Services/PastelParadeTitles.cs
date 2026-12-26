@@ -74,6 +74,6 @@ public sealed partial class PastelParadeTitles(IReadOnlyDictionary<string, strin
     public string? Music(string chartName) =>
         ChartNumber().Match(chartName) is { Success: true } m ? texts.GetValueOrDefault($"music.name.{m.Groups[1].Value}_{m.Groups[2].Value}{m.Groups[3].Value}") : null;
 
-    [GeneratedRegex(@"^Score_(\d+)-(\d+)([XYZ]?)")]
+    [GeneratedRegex(@"^Score_(\d+)-(\d+)([XYZ]?)", RegexOptions.CultureInvariant)]
     private static partial Regex ChartNumber();
 }

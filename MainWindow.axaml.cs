@@ -192,7 +192,7 @@ public partial class MainWindow : Window
                 SuggestedFileName = FileNameSanitizer.Sanitize(entry.Name, "chart") + ".bms",
                 DefaultExtension = "bms",
             });
-            if (file == null) return;
+            if (file == null || _isClosed) return;
             await using var stream = await file.OpenWriteAsync();
             if (stream.CanSeek) stream.SetLength(0);
             await using var writer = new StreamWriter(stream, Utf8NoBom);
@@ -246,7 +246,7 @@ public partial class MainWindow : Window
                 SuggestedFileName = FileNameSanitizer.Sanitize(entry.Name, "score") + ".txt",
                 DefaultExtension = "txt",
             });
-            if (file == null) return;
+            if (file == null || _isClosed) return;
             await using var stream = await file.OpenWriteAsync();
             if (stream.CanSeek) stream.SetLength(0);
             await using var writer = new StreamWriter(stream, Utf8NoBom);
@@ -283,7 +283,7 @@ public partial class MainWindow : Window
                 Title = "추출할 상위 폴더 선택",
                 AllowMultiple = false
             });
-            if (folders.Count == 0) return;
+            if (folders.Count == 0 || _isClosed) return;
             string? parentDir = folders[0].TryGetLocalPath();
             if (string.IsNullOrEmpty(parentDir)) return;
 
