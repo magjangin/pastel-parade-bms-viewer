@@ -46,4 +46,28 @@ public sealed class MornBeatScoreParserTests
     {
         Assert.Equal(expected, MornBeatScoreParser.LooksLikeMornBeatScore(name, text));
     }
+
+    [Theory]
+    [InlineData("bpm150", 150.0)]
+    [InlineData("bpm 150", 150.0)]
+    [InlineData("bpm:150", 150.0)]
+    [InlineData("bpm : 150", 150.0)]
+    [InlineData("BPM=128.5", 128.5)]
+    [InlineData("bpm  =  99.25", 99.25)]
+    public void Parse_RecognizesCommonBpmMetadataFormats(string header, double expectedBpm)
+    {
+        var chart = MornBeatScoreParser.Parse("s", "s", $"{header}\n00001000\n", defaultBpm: 120.0);
+        Assert.Equal(expectedBpm, chart.InitialBpm);
+    }
+
+    [Fact]
+    public void Parse_HandlesBpmKeywordFollowedByManySpacesWithoutBacktracking()
+    {
+        string raw = "bpm" + new string(' ', 50_000) + "x\n00001000\n";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var chart = MornBeatScoreParser.Parse("s", "s", raw, defaultBpm: 120.0);
+        sw.Stop();
+        Assert.Equal(120.0, chart.InitialBpm);
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Elapsed too long: {sw.ElapsedMilliseconds}ms");
+    }
 }

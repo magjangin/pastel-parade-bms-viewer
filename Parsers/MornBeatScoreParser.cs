@@ -10,7 +10,7 @@ namespace PastelParadeBmsViewer.Parsers;
 /// </summary>
 public static partial class MornBeatScoreParser
 {
-    [GeneratedRegex(@"bpm\s*[:=]?\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"bpm\s*(?:[:=]\s*)?(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BpmRegex();
 
     // 메타데이터 줄: "bpm 150" / "bpm=150" 또는 "title: ..." 처럼 두 글자 이상 영문 키 뒤에 : 또는 = 가 오는 줄

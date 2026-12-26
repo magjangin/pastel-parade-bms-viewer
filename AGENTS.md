@@ -26,7 +26,7 @@ dotnet "H:\source\repos\pastel-parade-bms-viewer\bin\Release\net10.0\PastelParad
 - 노트와 BPM 변경은 한 마디 **768분할**에 반올림해 놓고, 줄 길이는 최대공약수로 줄인다(`Services/BmsEventGrid.cs`의 `BasePos`). Rust판 `fine_tick`와 같은 규칙이며, 두 판을 함께 고친다.
 - 예전에는 192분할에 먼저 반올림하고 칸이 겹칠 때만 768분할을 썼다. 그래서 5·7연음처럼 격자 밖에 놓인 노트가 최대 1/384마디(BPM 120에서 5.2ms) 어긋났다. **192분할로 되돌리지 말 것.**
 - 게임 채보 75개는 원래 격자에 맞아 출력 시각이 달라지지 않는다. 다시 뽑지 않아도 된다.
-- 테스트: `BmsEventGridPlacementTests` 포함 xUnit 66개 통과.
+- 테스트: `BmsEventGridPlacementTests` 포함 xUnit 76개 통과.
 
 ## 화면 모양 (2026-12-23)
 
